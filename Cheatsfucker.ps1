@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Escáner de ejecutores/inyectores (Matcha, Potassium, etc.) para Windows, en PowerShell puro.
   Detecta por comportamiento y evidencia forense, y lo CORRELACIONA con las sesiones de Roblox
@@ -47,9 +47,9 @@ if (-not $esAdmin) {
 
 # Errores graves: se muestran y la ventana espera, en vez de cerrarse
 trap {
-    Write-Host ''
-    Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "En: $($_.InvocationInfo.PositionMessage)" -ForegroundColor DarkRed
+    Microsoft.PowerShell.Utility\Write-Host ''
+    Microsoft.PowerShell.Utility\Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
+    Microsoft.PowerShell.Utility\Write-Host "En: $($_.InvocationInfo.PositionMessage)" -ForegroundColor DarkRed
     Read-Host 'Presiona Enter para salir'
     break
 }
@@ -463,6 +463,8 @@ function En-Confiable([string]$p) { $l = $p.ToLower(); foreach ($r in $Confiable
 function Es-Roblox([string]$p) { $p.ToLower().Contains('\roblox\') }
 
 function Test-NombreAleatorio([string]$stem) {
+    # DLLs normales de Windows / nombres compuestos por varias palabras
+    if ($stem -match '^(api|ext)-ms-' -or ($stem -split '[_\-]').Count -ge 4) { return $false }
     $s = $stem -replace '[_\-]', ''
     if ($s.Length -lt 7 -or $s -notmatch '^[A-Za-z0-9]+$') { return $false }
     $ent = 0.0
@@ -649,7 +651,14 @@ function Get-SesionesRoblox($bam) {
 # ---------------------------------------------------------------- inicio
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $reporte = Join-Path ([Environment]::GetFolderPath('Desktop')) ("reporte_scan_{0}.txt" -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
-try { Start-Transcript -Path $reporte -Force | Out-Null } catch { }
+# Pantalla limpia: todo el detalle va al reporte .txt; en pantalla solo el veredicto
+$Log = New-Object System.Text.StringBuilder
+function Write-Host {
+    param([Parameter(Position = 0, ValueFromRemainingArguments = $true)]$Object, $ForegroundColor, $BackgroundColor)
+    [void]$Log.AppendLine([string]($Object -join ' '))
+}
+function Show($t, $c = 'Gray') { [void]$Log.AppendLine($t); Microsoft.PowerShell.Utility\Write-Host $t -ForegroundColor $c }
+Show 'Escaneando, espera...' 'Cyan'
 if (-not $admin) { Write-Host '! No eres administrador: USN, BAM y logs pueden fallar.' -ForegroundColor Yellow }
 
 $Bam = @(Get-Bam)
@@ -870,7 +879,7 @@ if (-not $SinUsn) {
         $clave = "$low|$($dt.ToString('yyyyMMddHHmm'))|$borrado"
         if ($vistos[$clave]) { continue }; $vistos[$clave] = $true
         $sosp = (Test-NombreAleatorio ([IO.Path]::GetFileNameWithoutExtension($nombre))) -or ($low -match $reFirmas)
-        if ($borrado) { $usn.Add((New-Hallazgo $dt ("BORRADO: $nombre" + $(if ($sosp) { '  (nombre sospechoso)' } else { '' })) $(if ($sosp) { 4 } else { 1 }) $null)) }
+        if ($borrado) { $usn.Add((New-Hallazgo $dt ("BORRADO: $nombre" + $(if ($sosp) { '  (nombre sospechoso)' } else { '' })) $(if ($sosp) { 4 } else { 0 }) $null)) }
         elseif ($sosp) { $usn.Add((New-Hallazgo $dt "renombrado/movido: $nombre  (nombre sospechoso)" 3 $null)) }
     }
     if ($pf -gt 5) { $usn.Add((New-Hallazgo $ultPf "$pf archivos Prefetch (.pf) borrados: posible limpieza de rastros" 4 $null)) }
@@ -967,10 +976,6 @@ Seccion 'VEREDICTO'
 $fuerte = '^\[(MATCHA|POTASSIUM)|COINCIDE HASH CONOCIDO|YARA.*Potassium_(Client|Decompiler)'
 $flags = @($Todos | Where-Object { $_.Score -ge 6 } | Sort-Object Score -Descending)
 $pruebas = @($flags | Where-Object { $_.Texto -match $fuerte -and $_.Texto -notmatch '^\[archivo reciente\]' })
-if ($pruebas.Count) { Write-Host '>>> THIS USER IS CHEATING <<<' -ForegroundColor White -BackgroundColor DarkRed }
-elseif ($flags.Count) { Write-Host '>>> SUSPICIOUS: revisar a mano (sin prueba directa) <<<' -ForegroundColor Black -BackgroundColor Yellow }
-else { Write-Host '>>> NO SE ENCONTRARON PRUEBAS <<<' -ForegroundColor Black -BackgroundColor Green }
-
 $n = 0
 foreach ($f in $flags) {
     $n++
@@ -987,7 +992,32 @@ foreach ($f in $flags) {
 Write-Host ''
 Write-Host 'Guia: ALTO >= 9, MEDIO 6-8. Puntaje = rareza del archivo/evento + cercania a Roblox.'
 Write-Host 'Es evidencia para revisar a mano, no un veredicto (puede haber falsos positivos).'
-Write-Host ("Listo en {0:N1} s. Reporte guardado en: {1}" -f $sw.Elapsed.TotalSeconds, $reporte)
-try { Stop-Transcript | Out-Null } catch { }
-Write-Host ''
+Clear-Host
+Show ''
+if ($pruebas.Count) {
+    Show @'
+  #####  #   #  #####  #####      #   #  #####  #####  ####       #####  #####
+    #    #   #    #    #          #   #  #      #      #   #        #    #
+    #    #####    #    #####      #   #  #####  ####   ####         #    #####
+    #    #   #    #        #      #   #      #  #      #  #         #        #
+    #    #   #  #####  #####      #####  #####  #####  #   #      #####  #####
+
+  #####  #   #  #####   ###   #####  #####  #   #  #####      #      #   #   ###   #####
+  #      #   #  #      #   #    #      #    ##  #  #          #      ## ##  #   #  #   #
+  #      #####  ####   #####    #      #    # # #  #  ##      #      # # #  #####  #   #
+  #      #   #  #      #   #    #      #    #  ##  #   #      #      #   #  #   #  #   #
+  #####  #   #  #####  #   #    #    #####  #   #  #####      #####  #   #  #   #  #####
+'@ 'Red'
+    Show ''
+    foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } else { $_.Texto } })) {
+        $t = ($g.Group.Texto -join ' ')
+        $tipo = if ($t -match 'POTASSIUM|Potassium') { 'POTASSIUM' } elseif ($t -match 'MATCHA') { 'MATCHA' } else { 'LOADER (muestra conocida)' }
+        Show "  [$tipo]  $($g.Name)" 'Yellow'
+    }
+}
+elseif ($flags.Count) { Show '  Sin prueba de Potassium/Matcha. Hay cosas sospechosas: revisa el reporte.' 'Yellow' }
+else { Show '  No se encontraron pruebas.' 'Green' }
+Show ''
+Show "Reporte completo: $reporte" 'DarkGray'
+Set-Content -LiteralPath $reporte -Value $Log.ToString() -Encoding UTF8
 Read-Host 'Presiona Enter para cerrar'
