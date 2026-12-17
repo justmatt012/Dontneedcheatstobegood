@@ -154,7 +154,7 @@ public static class Nativo
                 {
                     long ts = BitConverter.ToInt64(buf, off + 32);
                     uint reason = BitConverter.ToUInt32(buf, off + 40);
-                    if (ts >= corteFt && (reason & 0x1200) != 0)
+                    if (ts >= corteFt && (reason & 0x3200) != 0)
                     {
                         int nl = BitConverter.ToUInt16(buf, off + 56), no = BitConverter.ToUInt16(buf, off + 58);
                         string name = Encoding.Unicode.GetString(buf, off + no, nl);
@@ -453,6 +453,30 @@ rule Packed_Protected_Loader_Heuristic
 '@
 
 # ---------------------------------------------------------------- utilidades
+function Get-PapeleraHashes {
+    # $Rxxxxxx.ext = contenido original; $Ixxxxxx.ext = metadatos (ruta y hora de borrado)
+    $res = @{}
+    foreach ($u in @(Get-ChildItem "$env:SystemDrive\`$Recycle.Bin" -Directory -Force -ErrorAction SilentlyContinue)) {
+        foreach ($rf in @(Get-ChildItem $u.FullName -Filter '$R*' -File -Force -ErrorAction SilentlyContinue)) {
+            if ($rf.Name -notmatch '\.(exe|dll)$') { continue }
+            $iFile = Join-Path $u.FullName ('$I' + $rf.Name.Substring(2))
+            $orig = $null; $borradoEn = $rf.LastWriteTimeUtc
+            if (Test-Path $iFile) {
+                try {
+                    $b = [IO.File]::ReadAllBytes($iFile)
+                    $borradoEn = [datetime]::FromFileTimeUtc([BitConverter]::ToInt64($b, 16))
+                    $len = [BitConverter]::ToInt32($b, 24)
+                    $orig = [Text.Encoding]::Unicode.GetString($b, 28, [Math]::Min($len * 2, $b.Length - 28)).TrimEnd([char]0)
+                } catch { }
+            }
+            try {
+                $hh = (Get-FileHash -LiteralPath $rf.FullName -Algorithm SHA256).Hash.ToLower()
+                $res[$hh] = [pscustomobject]@{ Original = $(if ($orig) { $orig } else { $rf.Name }); Borrado = $borradoEn; EnPapelera = $rf.FullName }
+            } catch { }
+        }
+    }
+    $res
+}
 function Fmt($d) { if ($d) { $d.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
 function En-Usuario([string]$p) { $l = $p.ToLower(); foreach ($r in $RutasUsuario) { if ($l.StartsWith($r)) { return $true } }; $false }
 function En-Confiable([string]$p) { $l = $p.ToLower(); foreach ($r in $Confiables) { if ($l.StartsWith($r)) { return $true } }; $false }
@@ -798,6 +822,28 @@ if ($yara) {
 } else {
     Write-Host '(YARA omitido: descarga yara64.exe de https://github.com/VirusTotal/yara/releases y usa -YaraExe ruta)' -ForegroundColor DarkGray
 }
+# Recuperar de la Papelera lo que ya no esta en su ruta original: confirma por hash aunque lo hayan borrado
+$papelera = Get-PapeleraHashes
+foreach ($e in $ejec) {
+    if ($e.Texto -notmatch '^\[(cerrado|BORRADO)\]' -and $e.Texto -notmatch 'ARCHIVO YA NO EXISTE') { continue }
+    if ($e.Texto -match 'COINCIDE HASH CONOCIDO') { continue }
+    $nom = [IO.Path]::GetFileName($(if ($e.Ruta) { $e.Ruta } else { '' }))
+    $m = $papelera.Values | Where-Object { [IO.Path]::GetFileName($_.Original) -ieq $nom } | Select-Object -First 1
+    if (-not $m) { continue }
+    foreach ($kv in $papelera.GetEnumerator()) {
+        if ($kv.Value -eq $m -and $IOC_Hashes.ContainsKey($kv.Key)) {
+            $e.Base += 10
+            $e.Texto = $e.Texto -replace '\[cerrado\]', '[BORRADO - recuperado de la papelera]'
+            $e.Texto += " | COINCIDE HASH CONOCIDO (papelera): $($IOC_Hashes[$kv.Key])"
+        }
+    }
+}
+# Lo borrado que no aparece en la papelera (Shift+Supr, o papelera vaciada): no se puede confirmar por hash
+foreach ($e in $ejec) {
+    if ($e.Texto -match 'ARCHIVO YA NO EXISTE' -and $e.Texto -notmatch 'papelera|COINCIDE HASH') {
+        $e.Texto = $e.Texto -replace '\[cerrado\]', '[BORRADO PERMANENTE - Shift+Supr o papelera vaciada, sin hash]'
+    }
+}
 $ejec = Set-Score $ejec
 Show-Items $ejec
 foreach ($h in $ejec) { if ($h) { $Todos.Add($h) } }
@@ -844,14 +890,37 @@ $mem = New-Object System.Collections.Generic.List[object]
 $cadMatcha = [string[]]@('get_aimbot_target', 'get_silent_aim_target', 'aimbot_wallcheck', 'aimbot_hitpart',
     'aimkeymethod', 'auto_team_detection', 'backtrack_interval', 'Silent Aim Target', 'Sticky Aim', 'Script Hub for matcha')
 $cadPota = [string[]]@('potassium_tauri_lib::', '<title>Potassium</title>', 'connected Potassium client')
-$cadRoblox = [string[]]@('getgenv', 'hookfunction', 'getrawmetatable', 'checkcaller', 'getnilinstances', 'firetouchinterest')
+# Otros ejecutores conocidos, por nombre propio en sus cadenas (cada uno cuenta como prueba si aparece)
+$cadOtros = @{
+    'SYNAPSE X'  = [string[]]@('synapse_v3', 'synapsegodmode', 'Synapse X', 'synapsezse')
+    'KRNL'       = [string[]]@('KRNL_LOADER', 'krnl.lol', 'KRNL - ')
+    'SOLARA'     = [string[]]@('solara.lol', 'Solara | ', 'getsolara')
+    'XENO'       = [string[]]@('xeno_executor', 'Xeno | Dashboard', 'xenoexploits')
+    'VALYSIUM'   = [string[]]@('valysium_tauri_lib::', '<title>Valysium</title>')
+    'WAVE'       = [string[]]@('wave_tauri_lib::', 'getwave', 'Wave | Dashboard')
+    'ARCEUS X'   = [string[]]@('ArceusX', 'arceus_x', 'Arceus X Neo')
+    'SWIFT'      = [string[]]@('swift_tauri_lib::', '<title>Swift</title>')
+    'SEAWEED'    = [string[]]@('seaweed_tauri_lib::', '<title>Seaweed</title>')
+    'CELERY'     = [string[]]@('celery_tauri_lib::', '<title>Celery</title>')
+    'REAL EXECUTOR' = [string[]]@('Real Executor', 'realexecutor', 'discord.gg/realexecutor')
+    'DELTA'      = [string[]]@('Delta Executor', 'delta_executor', 'getdelta', 'deltaexploits')
+    'CRYPTO'     = [string[]]@('CryptoExecutor', 'crypto_executor')
+    'FLUXUS'     = [string[]]@('fluxus_executor', 'Fluxus | ', 'getfluxus')
+    'EVON'       = [string[]]@('evon_executor', 'Evon | ', 'getevon')
+    'CODEX'      = [string[]]@('codex_executor', 'Codex | Dashboard')
+    'HYDROGEN'   = [string[]]@('hydrogen_executor', 'gethydrogen')
+}
+# Cadenas genericas del entorno de scripts de un ejecutor (no identifican cual, pero varias juntas son fuerte indicio)
+$cadRoblox = [string[]]@('getgenv', 'hookfunction', 'getrawmetatable', 'checkcaller', 'getnilinstances', 'firetouchinterest',
+    'loadstring', 'setreadonly', 'getconnections', 'iswindowactive', 'getexecutorname', 'getscriptbytecode', 'is_sirhurt_closure')
 # en estos programas las palabras pueden aparecer solo como texto (chats, paginas, herramientas)
 $ignorar = 'chrome', 'msedge', 'firefox', 'brave', 'opera', 'discord', 'SystemInformer', 'ProcessHacker', 'notepad', 'powershell', 'pwsh', 'Code'
 $sinAcceso = @()
 foreach ($c in @($Corriendo.Values)) {
     if ($c.Pid -eq $PID -or (En-Confiable $c.Exe) -or (Es-Roblox $c.Exe)) { continue }
     if ($ignorar -contains [IO.Path]::GetFileNameWithoutExtension($c.Name)) { continue }
-    $r = [Memoria]::Buscar($c.Pid, [string[]]($cadMatcha + $cadPota))
+    $todasCad = [string[]]($cadMatcha + $cadPota + @($cadOtros.Values | ForEach-Object { $_ }))
+    $r = [Memoria]::Buscar($c.Pid, $todasCad)
     if ($null -eq $r) { $sinAcceso += "$($c.Name) ($($c.Pid))"; continue }
     if (-not $r.Count) { continue }
     $hit = @($r | ForEach-Object { ($_ -split '\|')[0] })
@@ -860,6 +929,9 @@ foreach ($c in @($Corriendo.Values)) {
     $que = @()
     if ($nm -ge 3 -or $hit -contains 'Script Hub for matcha') { $que += 'MATCHA (o hecho para Matcha)' }
     if ($esPota) { $que += 'POTASSIUM' }
+    foreach ($kv in $cadOtros.GetEnumerator()) {
+        if (@($hit | Where-Object { $kv.Value -ccontains $_ }).Count -gt 0) { $que += $kv.Key }
+    }
     $pbase = if ($que) { 10 } else { 2 }
     $tit = if ($que) { $que -join ' + ' } else { 'revisar' }
     $mem.Add((New-Hallazgo $c.Ini "[$tit] PID $($c.Pid): $($c.Exe) -> $($hit -join ', ')" $pbase $c.Exe.ToLower()))
@@ -869,7 +941,8 @@ foreach ($rp in $RobloxProcs) {
     if ($null -eq $r) { $sinAcceso += "Roblox ($($rp.ProcessId))"; continue }
     if ($r.Count -ge 3) {
         $hit = @($r | ForEach-Object { ($_ -split '\|')[0] })
-        $mem.Add((New-Hallazgo $Ahora "Memoria de Roblox PID $($rp.ProcessId) con funciones de ejecutor: $($hit -join ', ')" 6 $null))
+        $tag = if ($r.Count -ge 5) { '[EJECUTOR SIN IDENTIFICAR] ' } else { '' }
+        $mem.Add((New-Hallazgo $Ahora "$tag Memoria de Roblox PID $($rp.ProcessId) con funciones de ejecutor: $($hit -join ', ')" $(if ($r.Count -ge 5) { 10 } else { 6 }) $null))
     }
 }
 $mem = Set-Score $mem
@@ -885,6 +958,7 @@ if (-not $SinUsn) {
     $recs = [Nativo]::Usn('C:', $corteFt, [ref]$err)
     if ($err) { $usn.Add((New-Hallazgo $null $err $(if ($err -like '*borrado*') { 3 } else { 0 }) $null)) }
     $vistos = @{}; $pf = 0; $ultPf = $null
+    $RenombradosNuevos = New-Object System.Collections.Generic.List[object]
     foreach ($r in $recs) {
         $dt = [datetime]::FromFileTimeUtc($r.Ft)
         $nombre = $r.Name; $low = $nombre.ToLower()
@@ -893,10 +967,30 @@ if (-not $SinUsn) {
         $clave = "$low|$($dt.ToString('yyyyMMddHHmm'))|$borrado"
         if ($vistos[$clave]) { continue }; $vistos[$clave] = $true
         $sosp = (Test-NombreAleatorio ([IO.Path]::GetFileNameWithoutExtension($nombre))) -or ($low -match $reFirmas)
-        if ($borrado) { $usn.Add((New-Hallazgo $dt ("BORRADO: $nombre" + $(if ($sosp) { '  (nombre sospechoso)' } else { '' })) $(if ($sosp) { 4 } else { 0 }) $null)) }
-        elseif ($sosp) { $usn.Add((New-Hallazgo $dt "renombrado/movido: $nombre  (nombre sospechoso)" 3 $null)) }
+        $esBorrado = ($r.Reason -band 0x200) -ne 0
+        $esNombreNuevo = ($r.Reason -band 0x2000) -ne 0
+        if ($esBorrado) { $usn.Add((New-Hallazgo $dt ("BORRADO: $nombre" + $(if ($sosp) { '  (nombre sospechoso)' } else { '' })) $(if ($sosp) { 4 } else { 0 }) $null)) }
+        elseif ($esNombreNuevo) {
+            # Nombre DESPUES de renombrar: el archivo sigue existiendo, lo buscamos y lo confirmamos por hash
+            $RenombradosNuevos.Add([pscustomobject]@{ Dt = $dt; Nombre = $nombre; Sosp = $sosp })
+        }
+        elseif ($sosp) { $usn.Add((New-Hallazgo $dt "nombre ANTERIOR (antes de renombrar): $nombre  (nombre sospechoso)" 2 $null)) }
     }
     if ($pf -gt 5) { $usn.Add((New-Hallazgo $ultPf "$pf archivos Prefetch (.pf) borrados: posible limpieza de rastros" 4 $null)) }
+    # Para cada nombre NUEVO (tras un renombrado), buscar el archivo actual en carpetas de usuario y confirmarlo por hash
+    foreach ($rn in ($RenombradosNuevos | Sort-Object Nombre -Unique)) {
+        $hallados = @(Get-ChildItem -Path $RutasUsuario -Filter $rn.Nombre -Recurse -Depth 5 -File -ErrorAction SilentlyContinue | Select-Object -First 3)
+        if (-not $hallados.Count) {
+            $usn.Add((New-Hallazgo $rn.Dt "RENOMBRADO A: $($rn.Nombre) -> no encontre ningun archivo con ese nombre ahora (puede estar fuera de las carpetas revisadas, o haberlo borrado despues)" $(if ($rn.Sosp) { 3 } else { 0 }) $null))
+            continue
+        }
+        foreach ($h in $hallados) {
+            if ((Es-Roblox $h.FullName) -or (En-Confiable $h.FullName)) { continue }
+            $f = (Get-Firmas @($h.FullName))[$h.FullName.ToLower()]; if (-not $f) { $f = '?' }
+            $r2 = Get-PuntosArchivo $h.FullName $f $true
+            $usn.Add((New-Hallazgo $h.LastWriteTimeUtc "RENOMBRADO A: $($rn.Nombre) -> encontrado ahora en: $($h.FullName) -> $($r2.Motivos)" ([math]::Max($r2.Pts, 2)) $h.FullName.ToLower()))
+        }
+    }
     $usn = Set-Score $usn
     Show-Items $usn 25
     foreach ($h in $usn) { if ($h) { $Todos.Add($h) } }
@@ -987,17 +1081,18 @@ if ($tl.Count) {
 # ---------------------------------------------------------------- VEREDICTO
 Seccion 'VEREDICTO'
 # Prueba fuerte: cadenas de Matcha/Potassium en memoria, hash conocido o regla YARA de Potassium
-$fuerte = '^\[(MATCHA|POTASSIUM)|COINCIDE HASH CONOCIDO|YARA.*Potassium_(Client|Decompiler)'
+$otrosNombres = ($cadOtros.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|'
+$fuerte = "^\[($otrosNombres|MATCHA|POTASSIUM|EJECUTOR SIN IDENTIFICAR)|COINCIDE HASH CONOCIDO|YARA.*Potassium_(Client|Decompiler)"
 $flags = @($Todos | Where-Object { $_.Score -ge 6 } | Sort-Object Score -Descending)
 $pruebas = @($flags | Where-Object { $_.Texto -match $fuerte -and $_.Texto -notmatch '^\[archivo reciente\]' })
 $n = 0
 foreach ($f in $flags) {
     $n++
     $esPrueba = $pruebas -contains $f
-    $tipo = if ($esPrueba) { 'PRUEBA' } else { 'SOSPECHA' }
+    $tipo = if ($esPrueba) { 'CHEAT' } else { 'FLAG' }
     $col = if ($esPrueba) { 'Red' } else { 'Yellow' }
     Write-Host ''
-    Write-Host "FLAG $n [$tipo] puntaje $($f.Score)  $(Fmt $f.Dt)" -ForegroundColor $col
+    Write-Host "$n. [$tipo] puntaje $($f.Score)  $(Fmt $f.Dt)" -ForegroundColor $col
     Write-Host "  Que:  $($f.Texto)"
     Write-Host "  Path: $(if ($f.Ruta) { $f.Ruta } else { '(sin ruta disponible)' })"
     if ($f.Rel) { Write-Host "  Roblox: $($f.Rel)" }
