@@ -64,7 +64,10 @@ trap {
 $ErrorActionPreference = 'SilentlyContinue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $Ahora = [datetime]::UtcNow
-$Corte = $Ahora.AddHours(-$Horas)
+# Corte: desde que se encendio la PC (ignora -Horas para el filtro de tiempo; -Horas solo queda como limite de respaldo)
+try { $BootTime = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime() } catch { $BootTime = $Ahora.AddHours(-$Horas) }
+$Corte = $BootTime
+$Horas = [Math]::Max(1, [int][Math]::Ceiling(($Ahora - $BootTime).TotalHours))
 
 # ---------------------------------------------------------------- helper C# (rápido)
 $cs = @'
@@ -603,8 +606,7 @@ function Seccion([string]$t) {
     $script:SeccionActual++
     $llenas = [int]($pct / 5)
     $barra = ('█' * $llenas) + ('░' * (20 - $llenas))
-    Microsoft.PowerShell.Utility\Write-Host ('  [{0}] {1,3}%  ' -f $barra, $pct) -ForegroundColor Magenta -NoNewline
-    Microsoft.PowerShell.Utility\Write-Host $t -ForegroundColor Gray
+    Microsoft.PowerShell.Utility\Write-Host ("`r  [{0}] {1,3}%   " -f $barra, $pct) -ForegroundColor Magenta -NoNewline
     Write-Host ''; Write-Host "======== $t ========"
 }
 
@@ -713,10 +715,16 @@ Show @'
   █████ █   █ █████ █   █   █   █████ █     █████ █████ █  █  █████ █   █
 '@ 'Magenta'
 Show ''
-Show '  Matcha / Potassium scanner para Roblox' 'DarkGray'
+Show '  by fflagsmade' 'DarkGray'
 Show ('  ' + ('─' * 70)) 'DarkMagenta'
 Show ''
 
+$minsDesdeBoot = [int]($Ahora - $BootTime).TotalMinutes
+Show "PC encendida desde: $(Fmt $BootTime)  ($minsDesdeBoot min atras)" 'Cyan'
+if ($minsDesdeBoot -le 20) {
+    Show "! La PC se encendio hace muy poco. Si alguien reinicio justo antes de este escaneo, BAM y USB anteriores a este encendido ya no se pueden leer: puede ser para ocultar algo, o solo que acaba de prender la PC." 'Yellow'
+}
+Show ''
 if (-not $admin) { Write-Host '! No eres administrador: USN, BAM y logs pueden fallar.' -ForegroundColor Yellow }
 
 $Bam = @(Get-Bam)
@@ -1105,6 +1113,7 @@ if ($tl.Count) {
 
 # ---------------------------------------------------------------- VEREDICTO
 Seccion 'VEREDICTO'
+Microsoft.PowerShell.Utility\Write-Host ''
 # Prueba fuerte: cadenas de Matcha/Potassium en memoria, hash conocido o regla YARA de Potassium
 $otrosNombres = ($cadOtros.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|'
 $fuerte = "^\[($otrosNombres|MATCHA|POTASSIUM|EJECUTOR SIN IDENTIFICAR)|COINCIDE HASH CONOCIDO|YARA.*Potassium_(Client|Decompiler)"
@@ -1127,7 +1136,7 @@ Write-Host ''
 Write-Host 'Guia: ALTO >= 9, MEDIO 6-8. Puntaje = rareza del archivo/evento + cercania a Roblox.'
 Write-Host 'Es evidencia para revisar a mano, no un veredicto (puede haber falsos positivos).'
 # Solo cuenta como cheating si se ejecuto en este encendido de la PC y a la vez que Roblox
-$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+$boot = $BootTime
 $vivos = @($Corriendo.Values | ForEach-Object { $_.Exe })
 $filas = @(foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } else { $_.Texto } })) {
     $t = ($g.Group.Texto -join ' ')
@@ -1185,7 +1194,8 @@ try {
     $marco = New-Object Windows.Controls.Border
     $marco.Child = $t; $marco.BorderBrush = $color; $marco.BorderThickness = '2'; $marco.CornerRadius = 14; $marco.Padding = '20,18'; $marco.Background = '#14151F'
     [void]$panel.Children.Add($marco)
-    $t = Texto "$sub  |  escaneo: $(Fmt (Get-Date))  |  PC encendida: $(Fmt $boot)" 13 '#8B8FA8' $false
+    $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { "  (!) reciente" } else { "" }
+    $t = Texto "$sub  |  escaneo: $(Fmt (Get-Date))  |  PC encendida: $(Fmt $boot)$avisoBoot" 13 '#8B8FA8' $false
     $t.TextAlignment = 'Center'; $t.Margin = '0,14,0,24'; [void]$panel.Children.Add($t)
     foreach ($f in ($confirmadas + $fuera)) {
         $borde = New-Object Windows.Controls.Border
