@@ -47,13 +47,9 @@ if (-not $esAdmin) {
 
 # Errores graves: se muestran y la ventana espera, en vez de cerrarse
 trap {
-    Microsoft.PowerShell.Utility\Write-Host ''
-    Microsoft.PowerShell.Utility\Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Microsoft.PowerShell.Utility\Write-Host "En: $($_.InvocationInfo.PositionMessage)" -ForegroundColor DarkRed
-    Read-Host 'Presiona Enter para salir'
-    break
+    Microsoft.PowerShell.Utility\Write-Host "  [!] Aviso (linea $($_.InvocationInfo.ScriptLineNumber)): $($_.Exception.Message)" -ForegroundColor DarkYellow
+    continue
 }
-
 $ErrorActionPreference = 'SilentlyContinue'
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $Ahora = [datetime]::UtcNow
@@ -476,15 +472,17 @@ function Test-NombreAleatorio([string]$stem) {
     return ((($s -cmatch '^[a-z]+$') -or ($s -cmatch '^[A-Z]+$')) -and ($ent -gt 3.3))
 }
 
+$Bloqueados = @{}   # archivos que el antivirus no deja leer
 function Get-Firmas($rutas) {
     $h = @{}
     $r = @($rutas | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
-    if ($r.Count) {
-        Get-AuthenticodeSignature -LiteralPath $r | ForEach-Object { $h[$_.Path.ToLower()] = [string]$_.Status }
+    foreach ($x in $r) {
+        # uno por uno: si Defender bloquea un archivo, no se corta el escaneo
+        try { $h[$x.ToLower()] = [string](Get-AuthenticodeSignature -LiteralPath $x -ErrorAction Stop).Status }
+        catch { $h[$x.ToLower()] = 'BloqueadoAV'; $Bloqueados[$x] = $true }
     }
     $h
 }
-
 # Puntaje base por características del ejecutable (sin contar el tiempo)
 function Get-PuntosArchivo([string]$ruta, [string]$firma, [bool]$existe) {
     $pts = 0; $mot = @()
@@ -1034,6 +1032,8 @@ foreach ($f in $filas) {
     $est = if ($f.Ok) { 'CON ROBLOX' } else { 'fuera de Roblox' }
     Show "  [$($f.Tipo)] [$est] ejecutado: $($f.Hora)  $($f.Path)" 'Yellow'
 }
+foreach ($x in $Bloqueados.Keys) { Show "  [!] Bloqueado por el antivirus, no se pudo analizar: $x" 'DarkYellow' }
+if ($Bloqueados.Count) { $sub = ("$sub  |  $($Bloqueados.Count) archivo(s) bloqueados por el antivirus: revisar").Trim(' |') }
 Show "Reporte completo: $reporte" 'DarkGray'
 Set-Content -LiteralPath $reporte -Value $Log.ToString() -Encoding UTF8
 
