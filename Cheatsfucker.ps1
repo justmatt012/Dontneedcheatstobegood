@@ -562,7 +562,11 @@ function Show-Items($items, [int]$tope = 40) {
     if ($items.Count -gt $tope) { Write-Host "... y $($items.Count - $tope) mas" -ForegroundColor DarkGray }
 }
 
-function Seccion([string]$t) { Write-Host ''; Write-Host "======== $t ========" -ForegroundColor Cyan }
+function Seccion([string]$t) {
+    Microsoft.PowerShell.Utility\Write-Host '  [+] ' -ForegroundColor Magenta -NoNewline
+    Microsoft.PowerShell.Utility\Write-Host $t -ForegroundColor Gray
+    Write-Host ''; Write-Host "======== $t ========"
+}
 
 # ---------------------------------------------------------------- recolección rápida
 $cim = @(Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate)
@@ -658,7 +662,19 @@ function Write-Host {
     [void]$Log.AppendLine([string]($Object -join ' '))
 }
 function Show($t, $c = 'Gray') { [void]$Log.AppendLine($t); Microsoft.PowerShell.Utility\Write-Host $t -ForegroundColor $c }
-Show 'Escaneando, espera...' 'Cyan'
+$Host.UI.RawUI.WindowTitle = 'Cheatsfucker'
+Clear-Host
+Show ''
+Show @'
+  █████ █   █ █████  ███  █████ █████ █████ █   █ █████ █  █  █████ ████
+  █     █   █ █     █   █   █   █     █     █   █ █     █ █   █     █   █
+  █     █████ ████  █████   █   █████ ████  █   █ █     ██    ████  ████
+  █     █   █ █     █   █   █       █ █     █   █ █     █ █   █     █  █
+  █████ █   █ █████ █   █   █   █████ █     █████ █████ █  █  █████ █   █
+'@ 'Magenta'
+Show ''
+Show '  Matcha / Potassium scanner para Roblox' 'DarkGray'
+Show ('  ' + ('─' * 70)) 'DarkMagenta'
 if (-not $admin) { Write-Host '! No eres administrador: USN, BAM y logs pueden fallar.' -ForegroundColor Yellow }
 
 $Bam = @(Get-Bam)
@@ -992,32 +1008,84 @@ foreach ($f in $flags) {
 Write-Host ''
 Write-Host 'Guia: ALTO >= 9, MEDIO 6-8. Puntaje = rareza del archivo/evento + cercania a Roblox.'
 Write-Host 'Es evidencia para revisar a mano, no un veredicto (puede haber falsos positivos).'
-Clear-Host
-Show ''
-if ($pruebas.Count) {
-    Show @'
-  #####  #   #  #####  #####      #   #  #####  #####  ####       #####  #####
-    #    #   #    #    #          #   #  #      #      #   #        #    #
-    #    #####    #    #####      #   #  #####  ####   ####         #    #####
-    #    #   #    #        #      #   #      #  #      #  #         #        #
-    #    #   #  #####  #####      #####  #####  #####  #   #      #####  #####
+# Solo cuenta como cheating si se ejecuto en este encendido de la PC y a la vez que Roblox
+$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+$vivos = @($Corriendo.Values | ForEach-Object { $_.Exe })
+$filas = @(foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } else { $_.Texto } })) {
+    $t = ($g.Group.Texto -join ' ')
+    $tipo = if ($t -match 'POTASSIUM|Potassium') { 'POTASSIUM' } elseif ($t -match 'MATCHA') { 'MATCHA' } else { 'LOADER (muestra conocida)' }
+    $horas = @($g.Group | Where-Object { $_.Dt } | ForEach-Object { $_.Dt } | Sort-Object)
+    $abierto = ($vivos -contains $g.Name) -or $t -match '^\[(MATCHA|POTASSIUM)|\] PID \d+'
+    $enRoblox = @($horas | Where-Object { $d = $_; $d -ge $boot -and @($Ses | Where-Object { $d -ge $_.Ini -and $d -le $_.Fin }).Count })
+    $ok = $enRoblox.Count -gt 0 -or ($abierto -and $RobloxProcs.Count -gt 0)
+    $hora = if ($enRoblox.Count) { $enRoblox[-1] } elseif ($horas.Count) { $horas[-1] } else { $null }
+    [pscustomobject]@{ Ok = $ok; Tipo = $tipo; Path = $g.Name; Hora = $(if ($hora) { Fmt $hora } else { 'desconocida' }) }
+})
+$confirmadas = @($filas | Where-Object { $_.Ok })
+$fuera = @($filas | Where-Object { -not $_.Ok })
 
-  #####  #   #  #####   ###   #####  #####  #   #  #####      #      #   #   ###   #####
-  #      #   #  #      #   #    #      #    ##  #  #          #      ## ##  #   #  #   #
-  #      #####  ####   #####    #      #    # # #  #  ##      #      # # #  #####  #   #
-  #      #   #  #      #   #    #      #    #  ##  #   #      #      #   #  #   #  #   #
-  #####  #   #  #####  #   #    #    #####  #   #  #####      #####  #   #  #   #  #####
-'@ 'Red'
-    Show ''
-    foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } else { $_.Texto } })) {
-        $t = ($g.Group.Texto -join ' ')
-        $tipo = if ($t -match 'POTASSIUM|Potassium') { 'POTASSIUM' } elseif ($t -match 'MATCHA') { 'MATCHA' } else { 'LOADER (muestra conocida)' }
-        Show "  [$tipo]  $($g.Name)" 'Yellow'
-    }
-}
-elseif ($flags.Count) { Show '  Sin prueba de Potassium/Matcha. Hay cosas sospechosas: revisa el reporte.' 'Yellow' }
-else { Show '  No se encontraron pruebas.' 'Green' }
+if ($confirmadas.Count) { $titulo = 'THIS USER IS CHEATING LMAO'; $color = '#FF4D5E'; $sub = 'Cheat ejecutado junto con Roblox' }
+elseif ($fuera.Count) { $titulo = 'Cheats out instance'; $color = '#FFC44D'; $sub = 'No alcanza para banear' }
+else { $titulo = 'nada'; $color = '#4DE38A'; $sub = '' }
+
 Show ''
+Show $titulo 'Cyan'
+foreach ($f in $filas) {
+    $est = if ($f.Ok) { 'CON ROBLOX' } else { 'fuera de Roblox' }
+    Show "  [$($f.Tipo)] [$est] ejecutado: $($f.Hora)  $($f.Path)" 'Yellow'
+}
 Show "Reporte completo: $reporte" 'DarkGray'
 Set-Content -LiteralPath $reporte -Value $Log.ToString() -Encoding UTF8
-Read-Host 'Presiona Enter para cerrar'
+
+# ---------------- ventana de resultado
+function Texto($t, $tam, $col, $negrita) {
+    $x = New-Object Windows.Controls.TextBlock
+    $x.Text = $t; $x.FontSize = $tam; $x.Foreground = $col; $x.TextWrapping = 'Wrap'
+    if ($negrita) { $x.FontWeight = 'Bold' }
+    $x
+}
+try {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase -ErrorAction Stop
+    $win = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Cheatsfucker"
+        Width="900" Height="620" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI">
+  <Window.Background>
+    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+      <GradientStop Color="#1B1030" Offset="0"/><GradientStop Color="#0B0C12" Offset="0.6"/>
+    </LinearGradientBrush>
+  </Window.Background>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Name="Panel" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Margin="32"/>
+  </ScrollViewer>
+</Window>
+'@)
+    $panel = $win.Content.Content
+    $t = Texto 'C H E A T S F U C K E R' 14 '#B9A6FF' $true; $t.TextAlignment = 'Center'; $t.Margin = '0,0,0,16'; [void]$panel.Children.Add($t)
+    $t = Texto $titulo 40 $color $true; $t.TextAlignment = 'Center'
+    $marco = New-Object Windows.Controls.Border
+    $marco.Child = $t; $marco.BorderBrush = $color; $marco.BorderThickness = '2'; $marco.CornerRadius = 14; $marco.Padding = '20,18'; $marco.Background = '#14151F'
+    [void]$panel.Children.Add($marco)
+    $t = Texto "$sub  |  escaneo: $(Fmt (Get-Date))  |  PC encendida: $(Fmt $boot)" 13 '#8B8FA8' $false
+    $t.TextAlignment = 'Center'; $t.Margin = '0,14,0,24'; [void]$panel.Children.Add($t)
+    foreach ($f in ($confirmadas + $fuera)) {
+        $borde = New-Object Windows.Controls.Border
+        $borde.Background = '#191B27'; $borde.CornerRadius = 10; $borde.Padding = '16'; $borde.Margin = '0,0,0,12'
+        $borde.BorderThickness = '4,0,0,0'; $borde.BorderBrush = $(if ($f.Ok) { '#FF4D5E' } else { '#666A80' })
+        $caja = New-Object Windows.Controls.StackPanel
+        $estado = if ($f.Ok) { 'CON ROBLOX' } else { 'FUERA DE ROBLOX' }
+        [void]$caja.Children.Add((Texto "$($f.Tipo)  -  $estado" 17 'White' $true))
+        [void]$caja.Children.Add((Texto "Hora de ejecucion: $($f.Hora)" 14 '#B9A6FF' $false))
+        [void]$caja.Children.Add((Texto $f.Path 13 '#C9CCDD' $false))
+        $borde.Child = $caja
+        [void]$panel.Children.Add($borde)
+    }
+    $btn = New-Object Windows.Controls.Button
+    $btn.Content = 'Abrir reporte completo'; $btn.Background = '#7C4DFF'; $btn.Foreground = 'White'; $btn.BorderThickness = '0'; $btn.Cursor = 'Hand'; $btn.Padding = '18,8'; $btn.HorizontalAlignment = 'Center'; $btn.Margin = '0,12,0,0'
+    $btn.Add_Click({ Start-Process notepad.exe "`"$reporte`"" })
+    [void]$panel.Children.Add($btn)
+    [void]$win.ShowDialog()
+}
+catch {
+    Show "No se pudo abrir la ventana: $($_.Exception.Message)" 'Red'
+    Read-Host 'Presiona Enter para cerrar'
+}
