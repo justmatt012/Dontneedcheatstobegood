@@ -26,6 +26,17 @@ param(
     [string]$Reglas
 )
 
+function Avisar([string]$msg, [string]$titulo = 'Cheatsfucker') {
+    Microsoft.PowerShell.Utility\Write-Host $msg -ForegroundColor Red
+    if (-not $Host.UI.RawUI -or $Host.Name -notmatch 'Console') {
+        try {
+            Add-Type -AssemblyName PresentationFramework -ErrorAction Stop
+            [Windows.MessageBox]::Show($msg, $titulo, 'OK', 'Error') | Out-Null
+            return
+        } catch { }
+    }
+    try { Read-Host "`n$msg`nPresiona Enter para salir" } catch { }
+}
 # --- Auto-elevacion: si no eres administrador, se relanza solo como admin (ventana que NO se cierra)
 $esAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 # Carpeta base: la del script, o la actual si se ejecuta desde un link (irm)
@@ -41,7 +52,7 @@ if (-not $esAdmin) {
     if ($SinUsn) { $a += ' -SinUsn' }
     if ($YaraExe) { $a += " -YaraExe `"$YaraExe`"" }
     if ($Reglas) { $a += " -Reglas `"$Reglas`"" }
-    try { Start-Process powershell -Verb RunAs -ArgumentList $a } catch { Write-Host 'No se concedieron permisos de administrador.' -ForegroundColor Red; Read-Host 'Enter para salir' }
+    try { Start-Process powershell -Verb RunAs -ArgumentList $a } catch { Avisar 'No se concedieron permisos de administrador.' }
     exit
 }
 
@@ -245,7 +256,7 @@ if (-not ('Nativo' -as [type])) {
     try { Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop }
     catch {
         Write-Host "ERROR compilando el helper C#: $($_.Exception.Message)" -ForegroundColor Red
-        Read-Host 'Presiona Enter para salir'
+        Avisar "No se pudo compilar un componente interno:`n$($_.Exception.Message)"
         exit 1
     }
 }
@@ -268,7 +279,7 @@ public static class Memoria
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
     // Devuelve "cadena|direccion" (primera aparicion de cada una), o null si no se pudo abrir
-    public static List<string> Buscar(int pid, string[] cadenas)
+    public static List<string> Buscar(int pid, string[] cadenas, int timeoutMs)
     {
         IntPtr h = OpenProcess(0x0410, false, pid);
         if (h == IntPtr.Zero) return null;
@@ -279,7 +290,8 @@ public static class Memoria
         long addr = 0;
         MBI m;
         IntPtr tam = (IntPtr)Marshal.SizeOf(typeof(MBI));
-        while (faltan.Count > 0 && VirtualQueryEx(h, (IntPtr)addr, out m, tam) != IntPtr.Zero)
+        var reloj = System.Diagnostics.Stopwatch.StartNew();
+        while (faltan.Count > 0 && reloj.ElapsedMilliseconds < timeoutMs && VirtualQueryEx(h, (IntPtr)addr, out m, tam) != IntPtr.Zero)
         {
             long ini = m.Base.ToInt64(), len = m.Size.ToInt64();
             // memoria confirmada, legible y sin PAGE_GUARD
@@ -584,8 +596,14 @@ function Show-Items($items, [int]$tope = 40) {
     if ($items.Count -gt $tope) { Write-Host "... y $($items.Count - $tope) mas" -ForegroundColor DarkGray }
 }
 
+$script:TotalSecciones = 8   # Sesiones, EN VIVO, EJECUTADOS, ARTEFACTOS, MEMORIA, USN, USB, EVENT VIEWER
+$script:SeccionActual = 0
 function Seccion([string]$t) {
-    Microsoft.PowerShell.Utility\Write-Host '  [+] ' -ForegroundColor Magenta -NoNewline
+    $pct = [Math]::Min(100, [int](100 * $script:SeccionActual / $script:TotalSecciones))
+    $script:SeccionActual++
+    $llenas = [int]($pct / 5)
+    $barra = ('█' * $llenas) + ('░' * (20 - $llenas))
+    Microsoft.PowerShell.Utility\Write-Host ('  [{0}] {1,3}%  ' -f $barra, $pct) -ForegroundColor Magenta -NoNewline
     Microsoft.PowerShell.Utility\Write-Host $t -ForegroundColor Gray
     Write-Host ''; Write-Host "======== $t ========"
 }
@@ -697,6 +715,8 @@ Show @'
 Show ''
 Show '  Matcha / Potassium scanner para Roblox' 'DarkGray'
 Show ('  ' + ('─' * 70)) 'DarkMagenta'
+Show ''
+
 if (-not $admin) { Write-Host '! No eres administrador: USN, BAM y logs pueden fallar.' -ForegroundColor Yellow }
 
 $Bam = @(Get-Bam)
@@ -916,11 +936,14 @@ $cadRoblox = [string[]]@('getgenv', 'hookfunction', 'getrawmetatable', 'checkcal
 # en estos programas las palabras pueden aparecer solo como texto (chats, paginas, herramientas)
 $ignorar = 'chrome', 'msedge', 'firefox', 'brave', 'opera', 'discord', 'SystemInformer', 'ProcessHacker', 'notepad', 'powershell', 'pwsh', 'Code'
 $sinAcceso = @()
-foreach ($c in @($Corriendo.Values)) {
-    if ($c.Pid -eq $PID -or (En-Confiable $c.Exe) -or (Es-Roblox $c.Exe)) { continue }
-    if ($ignorar -contains [IO.Path]::GetFileNameWithoutExtension($c.Name)) { continue }
+$candMem = @($Corriendo.Values | Where-Object { $_.Pid -ne $PID -and -not (En-Confiable $_.Exe) -and -not (Es-Roblox $_.Exe) -and $ignorar -notcontains [IO.Path]::GetFileNameWithoutExtension($_.Name) })
+$iMem = 0
+foreach ($c in $candMem) {
+    $iMem++
+    try { Write-Progress -Activity 'Buscando en memoria' -Status "$($c.Name) ($iMem/$($candMem.Count))" -PercentComplete (100 * $iMem / [Math]::Max($candMem.Count, 1)) } catch { }
+    Microsoft.PowerShell.Utility\Write-Host "`r  memoria: $iMem/$($candMem.Count) procesos ($($c.Name))                " -NoNewline -ForegroundColor DarkGray
     $todasCad = [string[]]($cadMatcha + $cadPota + @($cadOtros.Values | ForEach-Object { $_ }))
-    $r = [Memoria]::Buscar($c.Pid, $todasCad)
+    $r = [Memoria]::Buscar($c.Pid, $todasCad, 4000)
     if ($null -eq $r) { $sinAcceso += "$($c.Name) ($($c.Pid))"; continue }
     if (-not $r.Count) { continue }
     $hit = @($r | ForEach-Object { ($_ -split '\|')[0] })
@@ -937,7 +960,7 @@ foreach ($c in @($Corriendo.Values)) {
     $mem.Add((New-Hallazgo $c.Ini "[$tit] PID $($c.Pid): $($c.Exe) -> $($hit -join ', ')" $pbase $c.Exe.ToLower()))
 }
 foreach ($rp in $RobloxProcs) {
-    $r = [Memoria]::Buscar([int]$rp.ProcessId, $cadRoblox)
+    $r = [Memoria]::Buscar([int]$rp.ProcessId, $cadRoblox, 4000)
     if ($null -eq $r) { $sinAcceso += "Roblox ($($rp.ProcessId))"; continue }
     if ($r.Count -ge 3) {
         $hit = @($r | ForEach-Object { ($_ -split '\|')[0] })
@@ -945,6 +968,8 @@ foreach ($rp in $RobloxProcs) {
         $mem.Add((New-Hallazgo $Ahora "$tag Memoria de Roblox PID $($rp.ProcessId) con funciones de ejecutor: $($hit -join ', ')" $(if ($r.Count -ge 5) { 10 } else { 6 }) $null))
     }
 }
+try { Write-Progress -Activity 'Buscando en memoria' -Completed } catch { }
+Microsoft.PowerShell.Utility\Write-Host ("`r" + (' ' * 60) + "`r") -NoNewline
 $mem = Set-Score $mem
 Show-Items $mem
 foreach ($h in $mem) { if ($h) { $Todos.Add($h) } }
@@ -1182,5 +1207,5 @@ try {
 }
 catch {
     Show "No se pudo abrir la ventana: $($_.Exception.Message)" 'Red'
-    Read-Host 'Presiona Enter para cerrar'
+    Avisar "No se pudo mostrar la ventana de resultado:`n$($_.Exception.Message)"
 }
