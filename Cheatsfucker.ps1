@@ -860,9 +860,9 @@ foreach ($c in @($Corriendo.Values)) {
     $que = @()
     if ($nm -ge 3 -or $hit -contains 'Script Hub for matcha') { $que += 'MATCHA (o hecho para Matcha)' }
     if ($esPota) { $que += 'POTASSIUM' }
-    $base = if ($que) { 10 } else { 2 }
+    $pbase = if ($que) { 10 } else { 2 }
     $tit = if ($que) { $que -join ' + ' } else { 'revisar' }
-    $mem.Add((New-Hallazgo $c.Ini "[$tit] PID $($c.Pid): $($c.Exe) -> $($hit -join ', ')" $base $c.Exe.ToLower()))
+    $mem.Add((New-Hallazgo $c.Ini "[$tit] PID $($c.Pid): $($c.Exe) -> $($hit -join ', ')" $pbase $c.Exe.ToLower()))
 }
 foreach ($rp in $RobloxProcs) {
     $r = [Memoria]::Buscar([int]$rp.ProcessId, $cadRoblox)
@@ -1012,11 +1012,11 @@ $vivos = @($Corriendo.Values | ForEach-Object { $_.Exe })
 $filas = @(foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } else { $_.Texto } })) {
     $t = ($g.Group.Texto -join ' ')
     $tipo = if ($t -match 'POTASSIUM|Potassium') { 'POTASSIUM' } elseif ($t -match 'MATCHA') { 'MATCHA' } else { 'LOADER (muestra conocida)' }
-    $horas = @($g.Group | Where-Object { $_.Dt } | ForEach-Object { $_.Dt } | Sort-Object)
+    $momentos = @($g.Group | Where-Object { $_.Dt } | ForEach-Object { $_.Dt } | Sort-Object)
     $abierto = ($vivos -contains $g.Name) -or $t -match '^\[(MATCHA|POTASSIUM)|\] PID \d+'
-    $enRoblox = @($horas | Where-Object { $d = $_; $d -ge $boot -and @($Ses | Where-Object { $d -ge $_.Ini -and $d -le $_.Fin }).Count })
+    $enRoblox = @($momentos | Where-Object { $d = $_; $d -ge $boot -and @($Ses | Where-Object { $d -ge $_.Ini -and $d -le $_.Fin }).Count })
     $ok = $enRoblox.Count -gt 0 -or ($abierto -and $RobloxProcs.Count -gt 0)
-    $hora = if ($enRoblox.Count) { $enRoblox[-1] } elseif ($horas.Count) { $horas[-1] } else { $null }
+    $hora = if ($enRoblox.Count) { $enRoblox[-1] } elseif ($momentos.Count) { $momentos[-1] } else { $null }
     [pscustomobject]@{ Ok = $ok; Tipo = $tipo; Path = $g.Name; Hora = $(if ($hora) { Fmt $hora } else { 'desconocida' }) }
 })
 $confirmadas = @($filas | Where-Object { $_.Ok })
