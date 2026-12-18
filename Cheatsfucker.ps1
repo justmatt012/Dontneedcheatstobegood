@@ -156,7 +156,7 @@ public static class Nativo
     static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inb, int inl, byte[] outb, int outl, out int ret, IntPtr ov);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
-    public class UsnRec { public long Ft; public uint Reason; public string Name; }
+    public class UsnRec { public long Ft; public uint Reason; public string Name; public ulong Parent; }
 
     // Borrados (0x200) y renombrados/movidos (0x1000) de .exe/.dll/.sys/.bat/.cmd/.ps1/.pf desde corteFt
     public static List<UsnRec> Usn(string drive, long corteFt, out string error)
@@ -199,7 +199,7 @@ public static class Nativo
                         string name = Encoding.Unicode.GetString(buf, off + no, nl);
                         string low = name.ToLowerInvariant();
                         foreach (var e in ext)
-                            if (low.EndsWith(e)) { res.Add(new UsnRec { Ft = ts, Reason = reason, Name = name }); break; }
+                            if (low.EndsWith(e)) { res.Add(new UsnRec { Ft = ts, Reason = reason, Name = name, Parent = BitConverter.ToUInt64(buf, off + 16) }); break; }
                     }
                 }
                 off += rl;
@@ -209,6 +209,34 @@ public static class Nativo
         }
         CloseHandle(h);
         return res;
+    }
+
+    // ---------- ruta de una carpeta a partir de su File Reference Number (el "padre" que trae el USN) ----------
+    [StructLayout(LayoutKind.Sequential)]
+    struct FILE_ID_DESCRIPTOR { public int dwSize; public int Type; public long FileId; public long Pad; }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenFileById(IntPtr hint, ref FILE_ID_DESCRIPTOR d, uint access, uint share, IntPtr sec, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder buf, uint len, uint flags);
+    // null si la carpeta ya no existe (o no se pudo resolver)
+    public static string RutaDeFrn(string drive, ulong frn)
+    {
+        IntPtr vol = CreateFile("\\\\.\\" + drive, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (vol == (IntPtr)(-1) || vol == IntPtr.Zero) return null;
+        try
+        {
+            var d = new FILE_ID_DESCRIPTOR();
+            d.dwSize = Marshal.SizeOf(typeof(FILE_ID_DESCRIPTOR)); d.Type = 0; d.FileId = (long)frn;
+            IntPtr h = OpenFileById(vol, ref d, 0x80, 7, IntPtr.Zero, 0x02000000);
+            if (h == (IntPtr)(-1) || h == IntPtr.Zero) return null;
+            var sb = new StringBuilder(1024);
+            uint n = GetFinalPathNameByHandle(h, sb, 1024, 0);
+            CloseHandle(h);
+            if (n == 0 || n >= 1024) return null;
+            string p = sb.ToString();
+            return p.StartsWith("\\\\?\\") ? p.Substring(4) : p;
+        }
+        finally { CloseHandle(vol); }
     }
 
     // ---------- heuristica de ejecutable empaquetado/protegido (solo cabeceras, muy rapido) ----------
@@ -654,6 +682,8 @@ if (Test-Path -LiteralPath $fHashes) {
         if ($hh -match '^[0-9a-f]{64}$') { $IOC_Hashes[$hh] = $(if ($partes.Count -gt 1) { $partes[1].Trim() } else { 'hash propio (hashes.txt)' }) }
     }
 }
+# Nombres de archivo de loaders ya analizados (se usan junto con otras senales, nunca solos)
+$NombresLoaderIoc = 'loader.exe', 'map.exe', 'app.exe', 'usermode.exe', 'kdmapper.exe'
 $IOC_Sizes = @{}
 foreach ($s in 28502528, 14516224, 10582016, 2788352, 54162432, 53396480, 14841344, 12617216) { $IOC_Sizes[[long]$s] = $true }
 $Confiables = @($env:WINDIR, $env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ } | ForEach-Object { $_.ToLower() }
@@ -871,7 +901,14 @@ function Test-NombreAleatorio([string]$stem) {
         $p = $g.Count / $s.Length
         $ent -= $p * [math]::Log($p, 2)
     }
-    if (($s -cmatch '[0-9]') -and ($s -cmatch '[A-Za-z]')) { return ($ent -gt 2.8) }
+    if (($s -cmatch '[0-9]') -and ($s -cmatch '[A-Za-z]')) {
+        if ($ent -gt 2.8) { return $true }
+        # nombres cortos como ypjxd2pz, dlco010h, x3v1zpsp: numeros entre letras y casi sin vocales (la entropia no alcanza en 8 caracteres)
+        $trans = ([regex]::Matches($s, '(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])')).Count
+        $letras = $s -replace '[^A-Za-z]', ''
+        $vocales = ([regex]::Matches($letras, '[aeiouAEIOU]')).Count
+        return ($s.Length -le 12 -and $trans -ge 2 -and $letras.Length -gt 0 -and (($vocales / $letras.Length) -le 0.25))
+    }
     return ((($s -cmatch '^[a-z]+$') -or ($s -cmatch '^[A-Z]+$')) -and ($ent -gt 3.3))
 }
 
@@ -1230,7 +1267,7 @@ Show '   ████ █   █ █████ █   █   █     █      █
 Show ''
 Show '    scanner de ejecutores, inyectores y overlays para Roblox' 'Gray'
 Show '    by fflagsmade' 'DarkGray'
-Show ('    v2.3  |  desde el encendido (~' + $Horas + 'h)  |  margen: +/-' + $Margen + ' min') 'DarkGray'
+Show ('    v2.4  |  desde el encendido (~' + $Horas + 'h)  |  margen: +/-' + $Margen + ' min') 'DarkGray'
 Show ('  ' + ([string][char]0x2500 * 72)) 'DarkMagenta'
 Show ''
 $minsDesdeBoot = [int]($Ahora - $BootTime).TotalMinutes
@@ -1665,6 +1702,8 @@ if (-not $SinUsn) {
     $recs = [Nativo]::Usn('C:', $corteFt, [ref]$err)
     if ($err) { $usn.Add((New-Hallazgo $null $err $(if ($err -like '*borrado*') { 3 } else { 0 }) $null)) }
     $vistos = @{}; $pf = 0; $ultPf = $null
+    $delItems = New-Object System.Collections.Generic.List[object]
+    $padreCache = @{}
     $RenombradosNuevos = New-Object System.Collections.Generic.List[object]
     foreach ($r in $recs) {
         $dt = [datetime]::FromFileTimeUtc($r.Ft)
@@ -1679,12 +1718,70 @@ if (-not $SinUsn) {
         $sosp = (Test-NombreAleatorio ([IO.Path]::GetFileNameWithoutExtension($nombre))) -or ($low -match $reFirmas)
         $esBorrado = ($r.Reason -band 0x200) -ne 0
         $esNombreNuevo = ($r.Reason -band 0x2000) -ne 0
-        if ($esBorrado) { $usn.Add((New-Hallazgo $dt ("BORRADO: $nombre" + $(if ($sosp) { '  (nombre sospechoso)' } else { '' })) $(if ($sosp) { 4 } else { 0 }) $null)) }
+        $ioc = $NombresLoaderIoc -contains $low
+        if ($esBorrado) {
+            # carpeta donde estaba (si todavia existe); las limpiezas dentro de Roblox son actualizaciones normales
+            $padre = $null
+            if (($sosp -or $ioc) -and $r.Parent) {
+                if (-not $padreCache.ContainsKey($r.Parent)) { $padreCache[$r.Parent] = $null; try { $padreCache[$r.Parent] = [Nativo]::RutaDeFrn('C:', $r.Parent) } catch { } }
+                $padre = $padreCache[$r.Parent]
+            }
+            if ($padre -and $padre -match '\\Roblox\\') { continue }
+            $extra = ''
+            if ($sosp) { $extra = '  (nombre sospechoso)' } elseif ($ioc) { $extra = '  (nombre de loader conocido)' }
+            if ($padre) { $extra += "  [en $padre]" }
+            $hz = New-Hallazgo $dt ("BORRADO: $nombre" + $extra) $(if ($sosp) { 4 } elseif ($ioc) { 3 } else { 0 }) $null
+            $usn.Add($hz)
+            if ($low -match '\.(exe|dll|sys)$') { $delItems.Add([pscustomobject]@{ Dt = $dt; Nombre = $nombre; Low = $low; Sosp = $sosp; Ioc = $ioc; Hz = $hz; Padre = $padre }) }
+        }
         elseif ($esNombreNuevo) {
             # Nombre DESPUES de renombrar: el archivo sigue existiendo, lo buscamos y lo confirmamos por hash
             $RenombradosNuevos.Add([pscustomobject]@{ Dt = $dt; Nombre = $nombre; Sosp = $sosp })
         }
         elseif ($sosp) { $usn.Add((New-Hallazgo $dt "nombre ANTERIOR (antes de renombrar): $nombre  (nombre sospechoso)" 2 $null)) }
+    }
+    # Rutas conocidas de esos nombres (BAM, Amcache, Shimcache, SRUM): dicen de donde se ejecutaron aunque ya esten borrados
+    $rutasPorNombre = @{}
+    function Add-RutaConocida([string]$ruta, [string]$fuente) {
+        if (-not $ruta) { return }
+        $k = [IO.Path]::GetFileName($ruta).ToLower()
+        if (-not $rutasPorNombre[$k]) { $rutasPorNombre[$k] = New-Object System.Collections.Generic.List[string] }
+        $t = "$ruta [$fuente]"
+        if (-not $rutasPorNombre[$k].Contains($t)) { $rutasPorNombre[$k].Add($t) }
+    }
+    foreach ($b in $Bam) { Add-RutaConocida $b.Ruta 'BAM' }
+    if ($fuentes) { foreach ($fu in $fuentes) { Add-RutaConocida $fu.Ruta $fu.Fuente } }
+    # Limpieza en rafaga: varios ejecutables/DLL borrados en pocos minutos con nombres de loader o aleatorios
+    $dels = @($delItems | Sort-Object Dt)
+    $i0 = 0
+    while ($i0 -lt $dels.Count) {
+        $j0 = $i0
+        while ($j0 + 1 -lt $dels.Count -and ($dels[$j0 + 1].Dt - $dels[$i0].Dt).TotalMinutes -le 5) { $j0++ }
+        $grupo = @($dels[$i0..$j0])
+        $nSosp = @($grupo | Where-Object { $_.Sosp -or $_.Ioc }).Count
+        $nIoc = @($grupo | Where-Object { $_.Ioc } | ForEach-Object { $_.Low } | Select-Object -Unique).Count
+        $nRand = @($grupo | Where-Object { $_.Sosp -and -not $_.Ioc }).Count
+        if ($grupo.Count -ge 4 -and $nSosp -ge 2 -and ($nSosp / $grupo.Count) -ge 0.3) {
+            $ini = $grupo[0].Dt; $fin = $grupo[$grupo.Count - 1].Dt
+            $r1 = Get-Rel $ini; $r2 = Get-Rel $fin
+            $dtB = if ($r1.P -ge $r2.P) { $ini } else { $fin }
+            $nombresG = (($grupo | Select-Object -First 10 | ForEach-Object { $_.Nombre }) -join ', ')
+            $conocidas = @()
+            foreach ($mG in ($grupo | Where-Object { $_.Sosp -or $_.Ioc } | Select-Object -First 6)) {
+                if ($rutasPorNombre[$mG.Low]) { $conocidas += ($rutasPorNombre[$mG.Low] | Select-Object -First 2) }
+            }
+            $rutasTxt = if ($conocidas.Count) { " | rutas donde se ejecutaron: " + (($conocidas | Select-Object -Unique) -join ' ; ') } else { '' }
+            if ($nIoc -ge 2 -and $nRand -ge 1) {
+                $txt = "[PATRON DE LOADER BORRADO] $($grupo.Count) ejecutables/DLL borrados entre $(Fmt $ini) y $(Fmt $fin): $nombresG (nombres de loader conocidos + DLL de nombre aleatorio)$rutasTxt"
+                $hzB = New-Hallazgo $dtB $txt 10 $null 'USN'
+            } else {
+                $txt = "LIMPIEZA en rafaga: $($grupo.Count) ejecutables/DLL borrados entre $(Fmt $ini) y $(Fmt $fin): $nombresG ($nSosp con nombre sospechoso)$rutasTxt"
+                $hzB = New-Hallazgo $dtB $txt 7 $null 'ALERTA'
+            }
+            $usn.Add($hzB)
+            foreach ($mG in $grupo) { if ($mG.Hz.Base -lt 4 -and ($mG.Sosp -or $mG.Ioc -or $nSosp -ge 2)) { $mG.Hz.Base = 4 }; $mG.Hz.Texto += '  [parte de una limpieza en rafaga]' }
+        }
+        $i0 = $j0 + 1
     }
     if ($pf -gt 5) { $usn.Add((New-Hallazgo $ultPf "$pf archivos Prefetch (.pf) borrados: posible limpieza de rastros" 4 $null)) }
     # Para cada nombre NUEVO (tras un renombrado), buscar el archivo actual en carpetas de usuario y confirmarlo por hash
@@ -1846,7 +1943,7 @@ if ($tl.Count) {
 Seccion 'VEREDICTO' -Detalle
 # Prueba fuerte: claves de ejecutor/aimbot/inyector en memoria, hash conocido o regla YARA de ejecutor/aimbot
 $otrosNombres = ($cadOtros.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|'
-$fuerte = "^\[($otrosNombres|EJECUTOR|AIMBOT|INYECTOR)|COINCIDE HASH CONOCIDO|YARA.*(Executor_Lua|Aimbot_ESP)"
+$fuerte = "^\[($otrosNombres|EJECUTOR|AIMBOT|INYECTOR|PATRON DE LOADER BORRADO)|COINCIDE HASH CONOCIDO|YARA.*(Executor_Lua|Aimbot_ESP)"
 $flags = @($Todos | Where-Object { $_.Score -ge 6 } | Sort-Object Score -Descending)
 # Solo se excluyen del fuerte las entradas 'archivo reciente' SIN coincidencia de hash (serian solo nombre sospechoso);
 # si el archivo esta solo en disco pero el hash coincide con un IOC conocido, igual cuenta como cheat encontrado.
@@ -1875,12 +1972,19 @@ $filas = @(foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } el
     if ($t -match 'INYECTOR') { $tp += 'INYECTOR' }
     if ($t -match 'SIN IDENTIFICAR') { $tp += 'EJECUTOR SIN IDENTIFICAR' }
     elseif ($t -match 'EJECUTOR|Executor_Lua') { $tp += 'EJECUTOR' }
-    foreach ($k in $cadOtros.Keys) { if ($t -match ('(\[| \+ )' + [regex]::Escape($k) + '( \+ |\])')) { $tp += $k } }
+    foreach ($k in $cadOtros.Keys) {
+        if ($t -match ('(\[| \+ )' + [regex]::Escape($k) + '( \+ |\])')) { $tp += $k; continue }
+        # Hash confirmado con una descripcion que menciona el nombre del ejecutor (ej: 'COINCIDE HASH CONOCIDO: Potassium.exe')
+        if ($t -match 'COINCIDE HASH CONOCIDO.*' -and $t -match [regex]::Escape(($k -replace ' ', ''))) { $tp += $k }
+    }
+    if ($t -match 'PATRON DE LOADER') { $tp += 'LOADER BORRADO' }
     if (-not $tp) { $tp += 'LOADER (muestra conocida)' }
     $momentos = @($g.Group | Where-Object { $_.Dt } | ForEach-Object { $_.Dt } | Sort-Object)
     $abierto = ($vivos -contains $g.Name) -or $t -match '^\[(EJECUTOR|AIMBOT|INYECTOR)|\] PID \d+'
     $enRoblox = @($momentos | Where-Object { $d = $_; $d -ge $boot -and @($Ses | Where-Object { $d -ge $_.Ini -and $d -le $_.Fin }).Count })
-    $ok = $enRoblox.Count -gt 0 -or ($abierto -and $RobloxProcs.Count -gt 0)
+    # un loader borrado cerca de una sesion de Roblox (dentro del margen) cuenta como usado con Roblox
+    $cerca = @($g.Group | Where-Object { $_.Texto -match 'PATRON DE LOADER' -and $_.Rel }).Count -gt 0
+    $ok = $enRoblox.Count -gt 0 -or $cerca -or ($abierto -and $RobloxProcs.Count -gt 0)
     $hora = if ($enRoblox.Count) { $enRoblox[-1] } elseif ($momentos.Count) { $momentos[-1] } else { $null }
     # Si TODAS las apariciones son solo "archivo en disco" (sin BAM/EN VIVO/USN que confirme que se ejecuto)
     $soloDescargado = @($g.Group | Where-Object { $_.Texto -notmatch '^\[archivo reciente\]' }).Count -eq 0
@@ -1976,6 +2080,9 @@ try {
         if ($fam) { $x.FontFamily = New-Object Windows.Media.FontFamily($fam) }
         $x
     }
+    function Sombra($col, $blur, $op) {
+        New-Object Windows.Media.Effects.DropShadowEffect -Property @{ Color = (Br $col).Color; BlurRadius = $blur; ShadowDepth = 2; Opacity = $op }
+    }
     function Chip($t, $fg, $bg) {
         $b = New-Object Windows.Controls.Border
         $b.Background = (Br $bg); $b.CornerRadius = [Windows.CornerRadius]::new(6)
@@ -1988,6 +2095,7 @@ try {
         $b.Background = (Br '#161826'); $b.CornerRadius = [Windows.CornerRadius]::new(12)
         $b.Padding = [Windows.Thickness]::new(18, 14, 18, 12); $b.Margin = [Windows.Thickness]::new(0, 0, 0, 12)
         $b.BorderThickness = [Windows.Thickness]::new(4, 0, 0, 0); $b.BorderBrush = (Br $acento)
+        $b.Effect = Sombra '#000000' 10 0.28
         $sp = New-Object Windows.Controls.StackPanel
         $wp = New-Object Windows.Controls.WrapPanel
         foreach ($c in $chips) { [void]$wp.Children.Add((Chip $c[0] $c[1] $c[2])) }
@@ -2000,12 +2108,19 @@ try {
         $b.Child = $sp
         $b
     }
-    function Titulo-UI($t) { $x = Tx $t 11.5 '#8B8FA8' $true; $x.Margin = [Windows.Thickness]::new(2, 20, 0, 8); $x }
-    function Stat($num, $lbl, $col) {
+    function Titulo-UI($t, $icono = '') {
+        $sp = New-Object Windows.Controls.StackPanel; $sp.Orientation = 'Horizontal'; $sp.Margin = [Windows.Thickness]::new(2, 22, 0, 10)
+        if ($icono) { $ic = Tx $icono 13 '#8B8FA8'; $ic.Margin = [Windows.Thickness]::new(0, 0, 7, 0); [void]$sp.Children.Add($ic) }
+        [void]$sp.Children.Add((Tx $t 11.5 '#8B8FA8' $true))
+        $sp
+    }
+    function Stat($num, $lbl, $col, $icono = '') {
         $b = New-Object Windows.Controls.Border
         $b.Background = (Br '#161826'); $b.CornerRadius = [Windows.CornerRadius]::new(12)
         $b.Padding = [Windows.Thickness]::new(8, 12, 8, 10); $b.Margin = [Windows.Thickness]::new(4, 0, 4, 0)
+        $b.Effect = Sombra '#000000' 10 0.25
         $sp = New-Object Windows.Controls.StackPanel
+        if ($icono) { $ic = Tx $icono 16 $col; $ic.TextAlignment = 'Center'; $ic.Margin = [Windows.Thickness]::new(0, 0, 0, 2); [void]$sp.Children.Add($ic) }
         $a = Tx $num 28 $col $true; $a.TextAlignment = 'Center'
         $z = Tx $lbl 11 '#8B8FA8'; $z.TextAlignment = 'Center'
         [void]$sp.Children.Add($a); [void]$sp.Children.Add($z); $b.Child = $sp
@@ -2086,23 +2201,30 @@ try {
     $panel = $win.FindName('Panel'); $ban = $win.FindName('Banner'); $stats = $win.FindName('Stats')
     $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { '  (!) reciente' } else { '' }
     $win.FindName('Info').Text = "by fflagsmade   |   escaneo $(Fmt (Get-Date))   |   PC encendida $(Fmt $boot)$avisoBoot   |   desde el encendido (~${Horas}h)   |   $([int]$sw.Elapsed.TotalSeconds)s"
-    $tt = $win.FindName('TitleTxt'); $tt.Text = $titulo; $tt.Foreground = (Br $color)
+    $iconoVeredicto = if ($color -eq '#FF4D5E') { [string][char]0x1F534 } elseif ($color -eq '#4DE38A') { [string][char]0x1F7E2 } else { [string][char]0x1F7E0 }
+    $tt = $win.FindName('TitleTxt'); $tt.Text = "$iconoVeredicto  $titulo"; $tt.Foreground = (Br $color)
     $win.FindName('SubTxt').Text = $sub
     $ban.BorderBrush = (Br $color)
     $ban.Effect = New-Object Windows.Media.Effects.DropShadowEffect -Property @{
         Color = [Windows.Media.ColorConverter]::ConvertFromString($color); BlurRadius = 38; ShadowDepth = 0; Opacity = 0.45 }
 
     # contadores
-    $cols = @(@($filas.Count, 'CHEATS', '#FF4D5E'), @($filasH.Count, 'HERRAMIENTAS', '#FF9F4D'), @($alertas.Count, 'ALERTAS', '#FFB84D'), @($sospechas.Count, 'FLAGS', '#FFD84D'), @($Ses.Count, 'SESIONES ROBLOX', '#4DE3FF'))
+    $cols = @(
+        @($filas.Count, 'CHEATS', '#FF4D5E', [string][char]0x1F480),
+        @($filasH.Count, 'HERRAMIENTAS', '#FF9F4D', [string][char]0x1F6E0),
+        @($alertas.Count, 'ALERTAS', '#FFB84D', [string][char]0x26A0),
+        @($sospechas.Count, 'FLAGS', '#FFD84D', [string][char]0x1F6A9),
+        @($Ses.Count, 'SESIONES ROBLOX', '#4DE3FF', [string][char]0x1F3AE)
+    )
     for ($i = 0; $i -lt 5; $i++) {
         $stats.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition))
-        $s = Stat $cols[$i][0] $cols[$i][1] $cols[$i][2]
+        $s = Stat $cols[$i][0] $cols[$i][1] $cols[$i][2] $cols[$i][3]
         [Windows.Controls.Grid]::SetColumn($s, $i); [void]$stats.Children.Add($s)
     }
 
     # evidencia
     if ($filas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT'))
+        [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT' ([string][char]0x1F480)))
         foreach ($f in ($filas | Sort-Object @{ Expression = 'Ok'; Descending = $true })) {
             $chipEstado = if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#E0364A') } elseif ($f.SoloDescargado) { @('DESCARGADO, SIN EJECUTAR', '#FFFFFF', '#8A6D1F') } else { @('FUERA DE ROBLOX', '#C9CCDD', '#2A2D45') }
             $chips = @(@($f.Tipo, '#FFFFFF', '#B02A3E'), $chipEstado)
@@ -2113,7 +2235,7 @@ try {
     }
     # herramientas
     if ($filasH.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'HERRAMIENTAS DE MEMORIA / INYECCION'))
+        [void]$panel.Children.Add((Titulo-UI 'HERRAMIENTAS DE MEMORIA / INYECCION' ([string][char]0x1F6E0)))
         foreach ($f in $filasH) {
             $chips = @(@('HERRAMIENTA', '#FFFFFF', '#7C4DFF'), $(if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#D9722C') } else { @('PRESENTE', '#C9CCDD', '#2A2D45') }))
             $det = $f.Detalle; if ($det.Length -gt 200) { $det = $det.Substring(0, 200) + '...' }
@@ -2124,7 +2246,7 @@ try {
     }
     # alertas del sistema
     if ($alertas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'ALERTAS DEL SISTEMA'))
+        [void]$panel.Children.Add((Titulo-UI 'ALERTAS DEL SISTEMA' ([string][char]0x26A0)))
         foreach ($f in ($alertas | Select-Object -First 12)) {
             $chips = @(@('ALERTA', '#FFFFFF', '#B8651B'), @("puntaje $($f.Score)", '#C9CCDD', '#2A2D45'))
             $det = $f.Texto; if ($det.Length -gt 260) { $det = $det.Substring(0, 260) + '...' }
@@ -2137,7 +2259,7 @@ try {
     }
     # sospechas
     if ($sospechas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'OTROS FLAGS (puntaje >= 6)'))
+        [void]$panel.Children.Add((Titulo-UI 'OTROS FLAGS (puntaje >= 6)' ([string][char]0x1F6A9)))
         foreach ($f in ($sospechas | Select-Object -First 8)) {
             $nv = Get-Nivel $f.Score
             $chips = @(@($nv, '#FFFFFF', $(if ($nv -eq 'ALTO') { '#B02A3E' } else { '#9A7B1F' })), @("puntaje $($f.Score)", '#C9CCDD', '#2A2D45'))
@@ -2149,7 +2271,7 @@ try {
         if ($sospechas.Count -gt 8) { [void]$panel.Children.Add((Tx "... y $($sospechas.Count - 8) mas en el reporte" 12 '#6E7391')) }
     }
     # detalle completo por seccion (reemplaza al reporte .txt): tocas una seccion y se abre
-    [void]$panel.Children.Add((Titulo-UI 'DETALLE COMPLETO POR SECCION  (toca una seccion para abrirla)'))
+    [void]$panel.Children.Add((Titulo-UI 'DETALLE COMPLETO POR SECCION  (toca una seccion para abrirla)' ([string][char]0x1F4CB)))
     $pt = [string][char]0xB7
     foreach ($sec in $script:SecOrden) {
         $items = @($Todos | Where-Object { $_.Sec -eq $sec } | Sort-Object Score -Descending)
