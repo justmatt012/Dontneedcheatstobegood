@@ -2201,7 +2201,7 @@ try {
     $panel = $win.FindName('Panel'); $ban = $win.FindName('Banner'); $stats = $win.FindName('Stats')
     $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { '  (!) reciente' } else { '' }
     $win.FindName('Info').Text = "by fflagsmade   |   escaneo $(Fmt (Get-Date))   |   PC encendida $(Fmt $boot)$avisoBoot   |   desde el encendido (~${Horas}h)   |   $([int]$sw.Elapsed.TotalSeconds)s"
-    $iconoVeredicto = if ($color -eq '#FF4D5E') { [string][char]0x1F534 } elseif ($color -eq '#4DE38A') { [string][char]0x1F7E2 } else { [string][char]0x1F7E0 }
+    $iconoVeredicto = if ($color -eq '#FF4D5E') { [Char]::ConvertFromUtf32(0x1F534) } elseif ($color -eq '#4DE38A') { [Char]::ConvertFromUtf32(0x1F7E2) } else { [Char]::ConvertFromUtf32(0x1F7E0) }
     $tt = $win.FindName('TitleTxt'); $tt.Text = "$iconoVeredicto  $titulo"; $tt.Foreground = (Br $color)
     $win.FindName('SubTxt').Text = $sub
     $ban.BorderBrush = (Br $color)
@@ -2210,11 +2210,11 @@ try {
 
     # contadores
     $cols = @(
-        @($filas.Count, 'CHEATS', '#FF4D5E', [string][char]0x1F480),
-        @($filasH.Count, 'HERRAMIENTAS', '#FF9F4D', [string][char]0x1F6E0),
+        @($filas.Count, 'CHEATS', '#FF4D5E', [Char]::ConvertFromUtf32(0x1F480)),
+        @($filasH.Count, 'HERRAMIENTAS', '#FF9F4D', [Char]::ConvertFromUtf32(0x1F6E0)),
         @($alertas.Count, 'ALERTAS', '#FFB84D', [string][char]0x26A0),
-        @($sospechas.Count, 'FLAGS', '#FFD84D', [string][char]0x1F6A9),
-        @($Ses.Count, 'SESIONES ROBLOX', '#4DE3FF', [string][char]0x1F3AE)
+        @($sospechas.Count, 'FLAGS', '#FFD84D', [Char]::ConvertFromUtf32(0x1F6A9)),
+        @($Ses.Count, 'SESIONES ROBLOX', '#4DE3FF', [Char]::ConvertFromUtf32(0x1F3AE))
     )
     for ($i = 0; $i -lt 5; $i++) {
         $stats.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition))
@@ -2224,7 +2224,7 @@ try {
 
     # evidencia
     if ($filas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT' ([string][char]0x1F480)))
+        [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT' ([Char]::ConvertFromUtf32(0x1F480))))
         foreach ($f in ($filas | Sort-Object @{ Expression = 'Ok'; Descending = $true })) {
             $chipEstado = if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#E0364A') } elseif ($f.SoloDescargado) { @('DESCARGADO, SIN EJECUTAR', '#FFFFFF', '#8A6D1F') } else { @('FUERA DE ROBLOX', '#C9CCDD', '#2A2D45') }
             $chips = @(@($f.Tipo, '#FFFFFF', '#B02A3E'), $chipEstado)
@@ -2235,7 +2235,7 @@ try {
     }
     # herramientas
     if ($filasH.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'HERRAMIENTAS DE MEMORIA / INYECCION' ([string][char]0x1F6E0)))
+        [void]$panel.Children.Add((Titulo-UI 'HERRAMIENTAS DE MEMORIA / INYECCION' ([Char]::ConvertFromUtf32(0x1F6E0))))
         foreach ($f in $filasH) {
             $chips = @(@('HERRAMIENTA', '#FFFFFF', '#7C4DFF'), $(if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#D9722C') } else { @('PRESENTE', '#C9CCDD', '#2A2D45') }))
             $det = $f.Detalle; if ($det.Length -gt 200) { $det = $det.Substring(0, 200) + '...' }
@@ -2259,7 +2259,7 @@ try {
     }
     # sospechas
     if ($sospechas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'OTROS FLAGS (puntaje >= 6)' ([string][char]0x1F6A9)))
+        [void]$panel.Children.Add((Titulo-UI 'OTROS FLAGS (puntaje >= 6)' ([Char]::ConvertFromUtf32(0x1F6A9))))
         foreach ($f in ($sospechas | Select-Object -First 8)) {
             $nv = Get-Nivel $f.Score
             $chips = @(@($nv, '#FFFFFF', $(if ($nv -eq 'ALTO') { '#B02A3E' } else { '#9A7B1F' })), @("puntaje $($f.Score)", '#C9CCDD', '#2A2D45'))
@@ -2271,7 +2271,7 @@ try {
         if ($sospechas.Count -gt 8) { [void]$panel.Children.Add((Tx "... y $($sospechas.Count - 8) mas en el reporte" 12 '#6E7391')) }
     }
     # detalle completo por seccion (reemplaza al reporte .txt): tocas una seccion y se abre
-    [void]$panel.Children.Add((Titulo-UI 'DETALLE COMPLETO POR SECCION  (toca una seccion para abrirla)' ([string][char]0x1F4CB)))
+    [void]$panel.Children.Add((Titulo-UI 'DETALLE COMPLETO POR SECCION  (toca una seccion para abrirla)' ([Char]::ConvertFromUtf32(0x1F4CB))))
     $pt = [string][char]0xB7
     foreach ($sec in $script:SecOrden) {
         $items = @($Todos | Where-Object { $_.Sec -eq $sec } | Sort-Object Score -Descending)
