@@ -28,6 +28,7 @@
 .PARAMETER SinUsn    Omite el USN Journal.
 .PARAMETER SinMemoria Omite la busqueda de cadenas en memoria (mas rapido).
 .PARAMETER SinHuellas Omite Amcache / Shimcache / SRUM (mas rapido; esos usan una copia VSS).
+.PARAMETER IncluirHistorial Tambien reporta rastros fechados ANTES del ultimo boot (por defecto se ignoran: lo anterior al reinicio no cuenta).
 .PARAMETER YaraExe   Ruta de yara64.exe (opcional).
 .PARAMETER Reglas    Carpeta con reglas .yar extra, y opcionalmente claves.txt, hashes.txt e ignorar.txt (uno por linea).
 
@@ -45,6 +46,7 @@ param(
     [switch]$SinUsn,
     [switch]$SinMemoria,
     [switch]$SinHuellas,
+    [switch]$IncluirHistorial,
     [string]$YaraExe,
     [string]$Reglas
 )
@@ -74,6 +76,7 @@ if (-not $esAdmin) {
     $a = "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$PSCommandPath`" -Horas $Horas -Margen $Margen"
     if ($SinUsn) { $a += ' -SinUsn' }
     if ($SinMemoria) { $a += ' -SinMemoria' }
+    if ($IncluirHistorial) { $a += ' -IncluirHistorial' }
     if ($SinHuellas) { $a += ' -SinHuellas' }
     if ($YaraExe) { $a += " -YaraExe `"$YaraExe`"" }
     if ($Reglas) { $a += " -Reglas `"$Reglas`"" }
@@ -886,6 +889,13 @@ rule Packed_Protected_Loader_Heuristic
 '@
 
 # ---------------------------------------------------------------- utilidades
+function Fmt-Dur([int]$min) {
+    if ($min -lt 1) { return 'menos de 1 min' }
+    if ($min -lt 60) { return "$min min" }
+    $h = [Math]::Floor($min / 60); $m = $min % 60
+    if ($h -lt 24) { return "${h}h ${m}min" }
+    $d = [Math]::Floor($h / 24); return "${d}d $($h % 24)h"
+}
 function Fmt($d) { if ($d) { $d.ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss') } else { '' } }
 function En-Usuario([string]$p) { $l = $p.ToLower(); foreach ($r in $RutasUsuario) { if ($l.StartsWith($r)) { return $true } }; $false }
 function En-Confiable([string]$p) { $l = $p.ToLower(); foreach ($r in $Confiables) { if ($l.StartsWith($r)) { return $true } }; $false }
@@ -1085,15 +1095,15 @@ function Get-Rel($dt) {
         $c = $null
         if ($dt -ge ($s.Ini - $m) -and $dt -lt $s.Ini) {
             $mins = [int][math]::Floor(($s.Ini - $dt).TotalMinutes)
-            $c = [pscustomobject]@{ P = $(if ($mins -le 5) { 5 } else { 4 }); T = "$mins min ANTES de abrir Roblox ($(Fmt $s.Ini))" }
+            $c = [pscustomobject]@{ P = $(if ($mins -le 5) { 5 } else { 4 }); T = "Pre-launch: $mins min antes de abrir Roblox ($(Fmt $s.Ini))" }
         }
         elseif ($dt -ge $s.Ini -and $dt -le $s.Fin) {
             $mins = [int][math]::Floor(($dt - $s.Ini).TotalMinutes)
-            $c = [pscustomobject]@{ P = $(if ($mins -le 3) { 5 } else { 4 }); T = "DURANTE Roblox (min $mins de la sesion)" }
+            $c = [pscustomobject]@{ P = $(if ($mins -le 3) { 5 } else { 4 }); T = "In-instance: minuto $mins de la sesion de Roblox" }
         }
         elseif ($dt -gt $s.Fin -and $dt -le ($s.Fin + $m)) {
             $mins = [int][math]::Floor(($dt - $s.Fin).TotalMinutes)
-            $c = [pscustomobject]@{ P = 3; T = "$mins min DESPUES de cerrar Roblox ($(Fmt $s.Fin))" }
+            $c = [pscustomobject]@{ P = 3; T = "Post-close: $mins min despues de cerrar Roblox ($(Fmt $s.Fin))" }
         }
         if ($c -and $c.P -gt $best.P) { $best = $c }
     }
@@ -1140,6 +1150,7 @@ function Show-Items($items, [int]$tope = 40) {
 }
 
 $script:Paso = 0
+$script:PreBoot = 0
 $script:SecActual = ''
 $script:SecOrden = New-Object System.Collections.Generic.List[string]
 $script:Notas = New-Object System.Collections.Generic.List[object]
@@ -1159,7 +1170,7 @@ function Seccion([string]$t, [switch]$Detalle) {
 }
 
 # ---------------------------------------------------------------- recolección rápida
-$cim = @(Get-CimInstance Win32_Process -Property ProcessId, Name, ExecutablePath, CreationDate)
+$cim = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, ExecutablePath, CreationDate)
 $Corriendo = @{}   # exe_lower -> objeto
 $PorPid = @{}
 foreach ($p in $cim) {
@@ -1276,7 +1287,7 @@ if ($minsDesdeBoot -le 20) {
     Show '  ! La PC se encendio hace muy poco. Si alguien reinicio justo antes de este escaneo, BAM y USB anteriores a este encendido ya no se pueden leer: puede ser para ocultar algo, o solo que acaba de prender la PC.' 'Yellow'
 }
 Show ''
-$script:TotalPasos = 11 - [int][bool]$SinUsn - [int][bool]$SinMemoria - [int][bool]$SinHuellas
+$script:TotalPasos = 13 - [int][bool]$SinUsn - [int][bool]$SinMemoria - [int][bool]$SinHuellas
 
 $Bam = @(Get-Bam)
 $Ses = @(Get-SesionesRoblox $Bam)
@@ -1284,14 +1295,47 @@ $Todos = New-Object System.Collections.Generic.List[object]
 
 # ---------------------------------------------------------------- 0. SESIONES
 Seccion 'Sesiones de Roblox detectadas'
+
+# --- Roblox: PID, tiempo de ejecucion y ultimo reinicio de la PC ---
+$RobloxLineas = New-Object System.Collections.Generic.List[string]
+$minBoot = [int]($Ahora - $BootTime).TotalMinutes
+$RobloxLineas.Add(('Ultimo reinicio de la PC: {0}  (hace {1})' -f (Fmt $BootTime), (Fmt-Dur $minBoot)))
+$RobloxLineas.Add('Scope: solo artefactos posteriores a ese boot. Cerrar Roblox no limpia nada, sus rastros siguen contando.')
+$rbAbiertos = @($RobloxProcs | Sort-Object CreationDate)
+$script:RbInfo = [pscustomobject]@{ Abierto = $false; Pid = 0; Nombre = ''; Ini = $null; Min = 0; Padre = ''; UltFin = $null; MinBoot = $minBoot }
+if ($rbAbiertos.Count) {
+    $p0 = $rbAbiertos[0]
+    $pd0 = $cim | Where-Object { $_.ProcessId -eq $p0.ParentProcessId } | Select-Object -First 1
+    $script:RbInfo.Abierto = $true; $script:RbInfo.Pid = [int]$p0.ProcessId; $script:RbInfo.Nombre = $p0.Name
+    $script:RbInfo.Ini = $p0.CreationDate.ToUniversalTime(); $script:RbInfo.Min = [int]($Ahora - $script:RbInfo.Ini).TotalMinutes
+    $script:RbInfo.Padre = $(if ($pd0) { '{0} ({1})' -f $pd0.Name, $pd0.ProcessId } else { 'ya no existe' })
+    foreach ($rp0 in $rbAbiertos) {
+        $ini0 = $rp0.CreationDate.ToUniversalTime()
+        $padre = $cim | Where-Object { $_.ProcessId -eq $rp0.ParentProcessId } | Select-Object -First 1
+        $padreTxt = if ($padre) { '{0} (PID {1})' -f $padre.Name, $padre.ProcessId } else { 'ya no existe (PID {0})' -f $rp0.ParentProcessId }
+        $RobloxLineas.Add(('Roblox ABIERTO: {0} PID {1} | iniciado {2} | lleva abierto {3} | padre: {4}' -f $rp0.Name, $rp0.ProcessId, (Fmt $ini0), (Fmt-Dur ([int]($Ahora - $ini0).TotalMinutes)), $padreTxt))
+    }
+    $script:RobloxResumen = 'Roblox PID {0} abierto hace {1}' -f $rbAbiertos[0].ProcessId, (Fmt-Dur ([int]($Ahora - $rbAbiertos[0].CreationDate.ToUniversalTime()).TotalMinutes))
+} else {
+    $ultima = @($Ses | Sort-Object Fin | Select-Object -Last 1)
+    if ($ultima.Count) { $script:RbInfo.UltFin = $ultima[0].Fin
+        $RobloxLineas.Add(('Roblox CERRADO. Ultima sesion desde el reinicio: {0} -> {1}  (cerro hace {2})' -f (Fmt $ultima[0].Ini), (Fmt $ultima[0].Fin), (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))))
+        $script:RobloxResumen = 'Roblox cerrado (ultima sesion hace {0})' -f (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))
+    } else {
+        $RobloxLineas.Add('Roblox CERRADO y sin sesiones desde el ultimo reinicio.')
+        $script:RobloxResumen = 'Roblox cerrado, sin sesiones desde el reinicio'
+    }
+}
+foreach ($l in $RobloxLineas) { Nota $l }
+
 if ($Ses.Count) {
     foreach ($s in $Ses) { Nota ('{0} -> {1}  ({2} min, fuente: {3})' -f (Fmt $s.Ini), (Fmt $s.Fin), [int]($s.Fin - $s.Ini).TotalMinutes, $s.Src) }
     Nota "Margen de correlacion: +/-$Margen min"
     Microsoft.PowerShell.Utility\Write-Host '      ' -NoNewline
     Microsoft.PowerShell.Utility\Write-Host ([string][char]0x2714 + " $($Ses.Count) sesion(es) de Roblox") -ForegroundColor Green
 } else {
-    Nota 'No encontre sesiones de Roblox en el periodo: no se puede correlacionar en el tiempo;'
-    Nota 'los puntajes dependen solo de las caracteristicas del archivo. Abre Roblox y vuelve a correr.'
+    Nota 'Sin sesiones de Roblox desde el ultimo boot: no hay correlacion temporal;'
+    Nota 'el score depende solo del artefacto. Con Roblox abierto el resultado es mas fiable.'
     Nota '--- Diagnostico (para ver que esta detectando el script) ---'
     $rv = @($cim | Where-Object { $_.Name -match 'roblox' -or $_.ExecutablePath -match 'roblox' })
     Nota ("Procesos con 'roblox' en nombre/ruta: {0}" -f $rv.Count)
@@ -1302,7 +1346,7 @@ if ($Ses.Count) {
     Nota ("Archivos .log de Roblox encontrados: {0}" -f $LogFiles.Count)
     $LogDirs | Select-Object -First 6 | ForEach-Object { Nota ("   {0} -> {1}" -f $_, $(if (Test-Path $_) { 'existe' } else { 'no existe' })) }
     Microsoft.PowerShell.Utility\Write-Host '      ' -NoNewline
-    Microsoft.PowerShell.Utility\Write-Host ([string][char]0x26A0 + ' sin sesiones de Roblox (abre Roblox para correlacionar en el tiempo)') -ForegroundColor Yellow
+    Microsoft.PowerShell.Utility\Write-Host ([string][char]0x26A0 + ' 0 sesiones de Roblox desde el boot') -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------- 1. EN VIVO
@@ -1595,15 +1639,187 @@ if (-not $SinHuellas) {
         $low = $u.Ruta.ToLower()
         $ex = Test-Path -LiteralPath $u.Ruta
         $fi = $estHu[$low]; if (-not $fi) { $fi = '?' }
+        # fecha de referencia: la del artefacto; Shimcache/SRUM no traen hora, entonces se usa la del archivo si sigue en disco
+        $dtRef = $u.Dt
+        if (-not $dtRef -and $ex) {
+            try { $itH = Get-Item -LiteralPath $u.Ruta -Force; $dtRef = (@($itH.CreationTimeUtc, $itH.LastWriteTimeUtc) | Sort-Object -Descending | Select-Object -First 1) } catch { }
+        }
+        $antesBoot = (-not $dtRef) -or ($dtRef -lt $Corte)
+        if ($antesBoot -and -not $IncluirHistorial) { $script:PreBoot++; continue }
+        $u.Dt = $dtRef
         $r = Get-PuntosArchivo $u.Ruta $fi $ex
-        # dentro de esta sesion de PC basta algo raro; fuera de ella (historial) solo lo claramente sospechoso
-        $umbral = if ($u.Dt -and $u.Dt -ge $Corte) { 1 } else { 6 }
+        # dentro de este boot basta algo raro; con -IncluirHistorial lo anterior solo cuenta si es claramente sospechoso
+        $umbral = if (-not $antesBoot) { 1 } else { 6 }
         if ($r.Pts -ge $umbral) { $hu.Add((New-Hallazgo $u.Dt "[$($u.Fuentes -join ' + ')] $($u.Ruta) -> $($r.Motivos)" $r.Pts $low 'HUELLA')) }
     }
     $hu = Set-Score $hu
     Show-Items $hu
     foreach ($h in $hu) { if ($h) { $Todos.Add($h) } }
 }
+
+# ---------------------------------------------------------------- 3c. EJECUCION: UserAssist, MuiCache, LNK recientes, JumpLists
+Seccion 'EJECUCION: UserAssist, MuiCache, LNK recientes y JumpLists'
+$ex3 = New-Object System.Collections.Generic.List[object]
+$fx = New-Object System.Collections.Generic.List[object]
+$guidMap = @{
+    '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}' = "$env:WINDIR\System32"
+    '{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}' = "$env:WINDIR\SysWOW64"
+    '{6D809377-6AF0-444B-8957-A3773F02200E}' = $env:ProgramFiles
+    '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}' = ${env:ProgramFiles(x86)}
+    '{F38BF404-1D43-42F2-9305-67DE0B28FC23}' = $env:WINDIR
+    '{374DE290-123F-4565-9164-39C4925E467B}' = "$HOME\Downloads"
+    '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' = "$HOME\Desktop"
+    '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}' = "$HOME\Documents"
+    '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}' = $env:APPDATA
+    '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}' = $env:LOCALAPPDATA
+    '{5E6C858F-0E22-4760-9AFE-EA3317B67173}' = $HOME
+    '{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}' = $env:ProgramData
+}
+function Rot13([string]$s) {
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $s.ToCharArray()) {
+        $c = [int]$ch
+        if ($c -ge 65 -and $c -le 90) { $c = ((($c - 65) + 13) % 26) + 65 }
+        elseif ($c -ge 97 -and $c -le 122) { $c = ((($c - 97) + 13) % 26) + 97 }
+        [void]$sb.Append([char]$c)
+    }
+    $sb.ToString()
+}
+
+# a) UserAssist: nombre en ROT13, ultima ejecucion (FILETIME) y contador dentro del valor binario
+$nUa = 0
+foreach ($k in @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist')) {
+    $cp = "$($k.PSPath)\Count"
+    if (-not (Test-Path -LiteralPath $cp)) { continue }
+    $props = Get-ItemProperty -LiteralPath $cp
+    foreach ($pn in $props.PSObject.Properties) {
+        if ($pn.Name -like 'PS*') { continue }
+        $nm = Rot13 $pn.Name
+        foreach ($g in $guidMap.Keys) {
+            if ($guidMap[$g] -and $nm.StartsWith($g, [StringComparison]::OrdinalIgnoreCase)) { $nm = $guidMap[$g] + $nm.Substring($g.Length); break }
+        }
+        if ($nm -notmatch '^[A-Za-z]:\\.+\.exe$') { continue }
+        $bytes = $pn.Value
+        if (-not ($bytes -is [byte[]]) -or $bytes.Length -lt 68) { continue }
+        $runs = [BitConverter]::ToUInt32($bytes, 4)
+        $ftU = [BitConverter]::ToInt64($bytes, 60)
+        if ($ftU -le 0 -or $ftU -gt 2650467743999999999) { continue }
+        $dtU = [datetime]::FromFileTimeUtc($ftU)
+        if ($dtU -lt $Corte) { $script:PreBoot++; continue }
+        $fx.Add([pscustomobject]@{ Fuente = 'UserAssist'; Ruta = $nm; Dt = $dtU; Extra = "$runs ejecucion(es)" })
+        $nUa++
+    }
+}
+
+# b) MuiCache: sin hora propia; solo se usa si el archivo sigue en disco y llego despues del boot
+$nMui = 0
+try {
+    $mk = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache'
+    $mp = Get-ItemProperty -LiteralPath $mk
+    foreach ($pn in $mp.PSObject.Properties) {
+        if ($pn.Name -notmatch '^(?<p>[A-Za-z]:\\.+\.exe)\.FriendlyAppName$') { continue }
+        $rutaM = $Matches['p']
+        if (-not (Test-Path -LiteralPath $rutaM)) { continue }
+        $itM = Get-Item -LiteralPath $rutaM -Force
+        $dtM = (@($itM.CreationTimeUtc, $itM.LastWriteTimeUtc) | Sort-Object -Descending | Select-Object -First 1)
+        if ($dtM -lt $Corte) { $script:PreBoot++; continue }
+        $fx.Add([pscustomobject]@{ Fuente = 'MuiCache'; Ruta = $rutaM; Dt = $dtM; Extra = 'sin hora propia: fecha del archivo' })
+        $nMui++
+    }
+} catch { }
+
+# c) LNK de Recent: sobreviven al borrado del archivo original
+$nLnk = 0
+try {
+    $rec = Join-Path $env:APPDATA 'Microsoft\Windows\Recent'
+    $wsh = New-Object -ComObject WScript.Shell
+    $lnks = @(Get-ChildItem -LiteralPath $rec -Filter '*.lnk' -File | Where-Object { $_.LastWriteTimeUtc -ge $Corte } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 300)
+    foreach ($l in $lnks) {
+        $tg = $null
+        try { $tg = $wsh.CreateShortcut($l.FullName).TargetPath } catch { }
+        if ($tg -and $tg -match '\.(exe|dll|sys|lua|luau)$') {
+            $fx.Add([pscustomobject]@{ Fuente = 'LNK reciente'; Ruta = $tg; Dt = $l.LastWriteTimeUtc; Extra = '' })
+            $nLnk++
+        }
+    }
+} catch { }
+
+# d) JumpLists (AutomaticDestinations): busqueda de rutas en el binario; la hora es la del archivo .automaticDestinations-ms
+$nJl = 0
+try {
+    $jlDir = Join-Path $env:APPDATA 'Microsoft\Windows\Recent\AutomaticDestinations'
+    $jlVisto = @{}
+    foreach ($j in @(Get-ChildItem -LiteralPath $jlDir -File | Where-Object { $_.LastWriteTimeUtc -ge $Corte -and $_.Length -lt 4MB })) {
+        $raw = [IO.File]::ReadAllBytes($j.FullName)
+        $cadenas = New-Object System.Collections.Generic.List[string]
+        $cadenas.Add([Text.Encoding]::Unicode.GetString($raw))
+        if ($raw.Length -gt 3) { $cadenas.Add([Text.Encoding]::Unicode.GetString($raw, 1, (($raw.Length - 1) -band -2))) }
+        foreach ($s in $cadenas) {
+            foreach ($m in [regex]::Matches($s, '[A-Za-z]:\\[^\x00-\x1F"<>|?*]{3,220}?\.(?:exe|dll|lua|luau|sys)')) {
+                $pj = $m.Value
+                $kj = $pj.ToLower()
+                if ($jlVisto.ContainsKey($kj)) { continue }
+                $jlVisto[$kj] = $true
+                $fx.Add([pscustomobject]@{ Fuente = 'JumpList (aprox.)'; Ruta = $pj; Dt = $j.LastWriteTimeUtc; Extra = 'hora = la del jumplist' })
+                $nJl++
+            }
+        }
+    }
+} catch { }
+Nota ("Entradas desde el boot -> UserAssist: {0} | MuiCache: {1} | LNK Recent: {2} | JumpLists: {3}" -f $nUa, $nMui, $nLnk, $nJl)
+Nota 'UserAssist da hora y conteo de ejecuciones del usuario; LNK y JumpList sobreviven al borrado del archivo (prueba de que se abrio).'
+
+# Misma logica de puntaje que HUELLAS: herramientas en cualquier carpeta, el resto solo en carpetas de usuario
+$porRuta3 = @{}
+$vistoH3 = @{}
+foreach ($f in $fx) {
+    $low = $f.Ruta.ToLower()
+    $hT = Get-Herramienta $f.Ruta
+    if ($hT) {
+        $k3 = "$($hT.N)|$low"
+        if (-not $vistoH3[$k3]) {
+            $vistoH3[$k3] = $true
+            $gone = -not (Test-Path -LiteralPath $f.Ruta)
+            $ex3.Add((New-Hallazgo $f.Dt "[HERRAMIENTA] $($hT.N) - visto en $($f.Fuente): $($f.Ruta)$(if ($gone) { '  [el archivo ya no existe]' })" ($hT.B + $(if ($gone) { 2 } else { 0 })) $low 'HERR' $hT.N))
+        }
+        continue
+    }
+    if ((Es-Roblox $low) -or (En-Confiable $low)) { continue }
+    $enUsrF = En-Usuario $low
+    $esScript = $low -match '\.(lua|luau)$'
+    if (-not $enUsrF -and -not $esScript) { continue }
+    if (-not $porRuta3[$low]) { $porRuta3[$low] = [pscustomobject]@{ Ruta = $f.Ruta; Fuentes = @(); Dt = $null; Extra = '' } }
+    $u3 = $porRuta3[$low]
+    if ($u3.Fuentes -notcontains $f.Fuente) { $u3.Fuentes += $f.Fuente }
+    if ($f.Dt -and (-not $u3.Dt -or $f.Dt -gt $u3.Dt)) { $u3.Dt = $f.Dt }
+    if ($f.Extra -and $f.Fuente -eq 'UserAssist') { $u3.Extra = $f.Extra }
+}
+$uniq3 = @($porRuta3.Values | Select-Object -First 250)
+$estEx = Get-Firmas @($uniq3 | Where-Object { $_.Ruta -match '\.(exe|dll|sys)$' -and (Test-Path -LiteralPath $_.Ruta) } | ForEach-Object { $_.Ruta })
+foreach ($u in $uniq3) {
+    $low = $u.Ruta.ToLower()
+    if ($low -match '\.(lua|luau)$') {
+        # un .lua suelto no prueba nada; dentro de workspace/autoexec/scripts es el layout de un ejecutor
+        $bS = 0
+        $mS = 'script Lua abierto (sin otra senal, no puntua)'
+        if ($low -match '\\(workspace|autoexec|scripts)\\') { $bS = 6; $mS = 'script Lua dentro de carpeta workspace/autoexec/scripts (layout de ejecutor)' }
+        $ex3.Add((New-Hallazgo $u.Dt "[$($u.Fuentes -join ' + ')] $($u.Ruta) -> $mS" $bS $low 'HUELLA'))
+        continue
+    }
+    $exF = Test-Path -LiteralPath $u.Ruta
+    $fi = $estEx[$low]; if (-not $fi) { $fi = '?' }
+    $r = Get-PuntosArchivo $u.Ruta $fi $exF
+    if ($r.Pts -ge 1) {
+        $extraTx = ''
+        if ($u.Extra) { $extraTx = " | $($u.Extra)" }
+        $ex3.Add((New-Hallazgo $u.Dt "[$($u.Fuentes -join ' + ')] $($u.Ruta) -> $($r.Motivos)$extraTx" $r.Pts $low 'HUELLA'))
+    }
+}
+$ex3 = Set-Score $ex3
+Show-Items $ex3
+foreach ($h in $ex3) { if ($h) { $Todos.Add($h) } }
+
+Nota ("Artefactos fechados antes del ultimo boot: {0} ignorados (no cuentan; -IncluirHistorial los muestra)" -f $script:PreBoot)
 
 # ---------------------------------------------------------------- 4. ARTEFACTOS GENERICOS
 Seccion 'ARTEFACTOS: carpetas de ejecutores, imgui.ini, servidores locales'
@@ -1638,6 +1854,91 @@ foreach ($cn in $escuchando) {
 $art = Set-Score $art
 Show-Items $art
 foreach ($h in $art) { if ($h) { $Todos.Add($h) } }
+
+# ---------------------------------------------------------------- 4b. ROBLOX CLIENT: FFlags, Modifications y binarios del cliente
+Seccion 'ROBLOX CLIENT: FFlags, Modifications y binarios del cliente'
+$rc = New-Object System.Collections.Generic.List[object]
+$rcRoots = New-Object System.Collections.Generic.List[string]
+foreach ($vd in $RobloxVerDirs) {
+    foreach ($ver in @(Get-ChildItem -LiteralPath $vd -Directory -Filter 'version-*')) { $rcRoots.Add($ver.FullName) }
+}
+$flagRedRe = 'physics|raknet|network|timestep|desync|latency|sender|packet|ping|replicat'
+$flagVisRe = 'render|texture|wireframe|occlusion|transparen|shadow|fog|lighting|terrain|grass|water|particle|decal|cull|bloom'
+# Lista propia: reglas\fflags.txt, una regex por linea (ej: ^DFIntS2PhysicsSenderRate$)
+$flagPropios = New-Object System.Collections.Generic.List[string]
+$fFl = Join-Path $Reglas 'fflags.txt'
+if (Test-Path -LiteralPath $fFl) {
+    foreach ($ln in (Get-Content -LiteralPath $fFl)) { $tt = $ln.Trim(); if ($tt -and -not $tt.StartsWith('#')) { $flagPropios.Add($tt) } }
+}
+
+# a) ClientAppSettings.json: en el cliente directo y en las carpetas de los launchers (Bloxstrap y forks)
+$jsonFiles = New-Object System.Collections.Generic.List[string]
+foreach ($rv in $rcRoots) {
+    $jf = Join-Path $rv 'ClientSettings\ClientAppSettings.json'
+    if (Test-Path -LiteralPath $jf) { $jsonFiles.Add($jf) }
+}
+$launchers = @('Bloxstrap', 'Fishstrap', 'Voidstrap') | ForEach-Object { Join-Path $env:LOCALAPPDATA $_ } | Where-Object { Test-Path -LiteralPath $_ }
+foreach ($ld in $launchers) {
+    foreach ($jf in @(Get-ChildItem -LiteralPath $ld -Filter 'ClientAppSettings.json' -Recurse -Depth 4 -File)) { $jsonFiles.Add($jf.FullName) }
+}
+foreach ($ld in $launchers) { Nota ("Launcher presente: {0}" -f $ld) }
+foreach ($jf in ($jsonFiles | Select-Object -Unique)) {
+    $mt = (Get-Item -LiteralPath $jf -Force).LastWriteTimeUtc
+    $fl = @()
+    try { $fl = @((Get-Content -Raw -LiteralPath $jf | ConvertFrom-Json).PSObject.Properties) } catch { $rc.Add((New-Hallazgo $mt "ClientAppSettings.json ilegible o con JSON roto: $jf" 1 $jf.ToLower() 'ROBLOX')); continue }
+    if (-not $fl.Count) { continue }
+    $nombres = @($fl | ForEach-Object { $_.Name })
+    $red = @($nombres | Where-Object { $_ -match $flagRedRe })
+    $vis = @($nombres | Where-Object { $_ -match $flagVisRe -and $_ -notmatch $flagRedRe })
+    $prop = @(); try { $prop = @($nombres | Where-Object { $n = $_; @($flagPropios | Where-Object { $n -match $_ }).Count -gt 0 }) } catch { }
+    $rc.Add((New-Hallazgo $mt "FFlags activos: $($fl.Count) en $jf (modificado $(Fmt $mt))" 0 $jf.ToLower() 'ROBLOX'))
+    if ($red.Count) { $rc.Add((New-Hallazgo $mt "FFlags de red/fisica (clase lag/desync): $(($red | Select-Object -First 8) -join ', ')$(if ($red.Count -gt 8) { " (+$($red.Count - 8))" })  [$jf]" 5 $jf.ToLower() 'ALERTA')) }
+    if ($vis.Count) { $rc.Add((New-Hallazgo $mt "FFlags de render/visibilidad: $(($vis | Select-Object -First 8) -join ', ')$(if ($vis.Count -gt 8) { " (+$($vis.Count - 8))" })  [$jf]" 3 $jf.ToLower() 'ROBLOX')) }
+    if ($prop.Count) { $rc.Add((New-Hallazgo $mt "FFlags de tu lista (fflags.txt): $($prop -join ', ')  [$jf]" 7 $jf.ToLower() 'ALERTA')) }
+}
+
+# b) Modifications de los launchers: reemplazan archivos del cliente. Un binario aqui no es normal
+foreach ($ld in $launchers) {
+    $md = Join-Path $ld 'Modifications'
+    if (-not (Test-Path -LiteralPath $md)) { continue }
+    $mfiles = @(Get-ChildItem -LiteralPath $md -Recurse -File -Depth 6 | Select-Object -First 600)
+    foreach ($mf in $mfiles) {
+        $ext = $mf.Extension.ToLower()
+        if ($ext -in '.dll', '.exe', '.sys', '.asi') {
+            $rc.Add((New-Hallazgo $mf.LastWriteTimeUtc "BINARIO dentro de Modifications ($ext): $($mf.FullName)" 9 $mf.FullName.ToLower() 'ALERTA'))
+        } elseif ($ext -in '.lua', '.luau') {
+            $rc.Add((New-Hallazgo $mf.LastWriteTimeUtc "Script Lua dentro de Modifications: $($mf.FullName)" 6 $mf.FullName.ToLower() 'ALERTA'))
+        }
+    }
+    if ($mfiles.Count) {
+        $recientes3 = @($mfiles | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1)
+        $rc.Add((New-Hallazgo $recientes3[0].LastWriteTimeUtc "$($mfiles.Count) archivo(s) reemplazados via Modifications en $md (assets/texturas/fuentes)" 0 $md.ToLower() 'ROBLOX'))
+    }
+}
+
+# c) Binarios del cliente: todo .dll/.exe junto a RobloxPlayerBeta.exe debe estar firmado
+$binC = New-Object System.Collections.Generic.List[string]
+foreach ($rv in $rcRoots) {
+    foreach ($bf in @(Get-ChildItem -LiteralPath $rv -File | Where-Object { $_.Extension -in '.dll', '.exe' })) { $binC.Add($bf.FullName) }
+}
+$binFirm = Get-Firmas @($binC | Select-Object -First 200)
+foreach ($bp in $binC) {
+    if ($DllHijack -contains ([IO.Path]::GetFileName($bp).ToLower())) { continue }   # ya revisadas en EN VIVO
+    $f = $binFirm[$bp.ToLower()]
+    if (-not $f) { continue }
+    $mtb = (Get-Item -LiteralPath $bp -Force).LastWriteTimeUtc
+    if ($f -ne 'Valid') {
+        $rc.Add((New-Hallazgo $mtb "Binario del cliente de Roblox SIN firma valida ($f): $bp" 8 $bp.ToLower() 'ALERTA'))
+    } else {
+        $firm = $null
+        try { $firm = (Get-AuthenticodeSignature -LiteralPath $bp).SignerCertificate.Subject } catch { }
+        if ($firm -and $firm -notmatch 'Roblox|Microsoft') { $rc.Add((New-Hallazgo $mtb "Binario del cliente de Roblox firmado por un tercero ($firm): $bp" 5 $bp.ToLower() 'ALERTA')) }
+    }
+}
+Nota ("Cliente de Roblox: {0} version(es), {1} binario(s) revisados, {2} ClientAppSettings.json" -f $rcRoots.Count, $binC.Count, @($jsonFiles | Select-Object -Unique).Count)
+$rc = Set-Score $rc
+Show-Items $rc
+foreach ($h in $rc) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 5. CADENAS EN MEMORIA
 if (-not $SinMemoria) {
@@ -1850,30 +2151,103 @@ Show-Items $usb
 foreach ($h in $usb) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 5. EVENT VIEWER
-Seccion "EVENT VIEWER (${Horas}h)"
-$EVENTOS = @(
-    @{ T = 'LOGS BORRADOS (Security)'; F = @{ LogName = 'Security'; Id = 1102 }; B = 5 },
-    @{ T = 'LOGS BORRADOS (System)'; F = @{ LogName = 'System'; Id = 104 }; B = 5 },
-    @{ T = 'Cambio de hora del sistema'; F = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 1 }; B = 2 },
-    @{ T = 'Servicio/driver instalado'; F = @{ LogName = 'System'; Id = 7045 }; B = 3 },
-    @{ T = 'Apagado/reinicio inesperado'; F = @{ LogName = 'System'; Id = 41, 6008, 1074 }; B = 1 },
-    @{ T = 'Defender: deteccion/proteccion desactivada'; F = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 5001 }; B = 3 },
-    @{ T = 'Defender: EXCLUSION agregada'; F = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5007 }; R = 'Exclusions'; B = 4 },
-    @{ T = 'CodeIntegrity: driver bloqueado/no firmado'; F = @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3023, 3033, 3077 }; B = 3 },
-    @{ T = 'Cierre/cuelgue de Roblox'; F = @{ LogName = 'Application'; Id = 1000, 1001, 1002 }; R = 'roblox'; B = 2 }
-)
+Seccion 'EVENT VIEWER: drivers, Defender, Code Integrity y crashes de Roblox'
+$bootLocal = $BootTime.ToLocalTime()
 $ev = New-Object System.Collections.Generic.List[object]
+function Corta-Msg([string]$m, [int]$n = 140) { $r = ($m -replace '\s+', ' ').Trim(); if ($r.Length -gt $n) { $r = $r.Substring(0, $n) }; $r }
+
+# Reinicio previo: quien lo pidio (dato de contexto, no puntua)
+try {
+    $q = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1074 } -MaxEvents 1)
+    if ($q.Count -and $q[0].Properties.Count -ge 7) {
+        Nota ('Ultimo shutdown/restart pedido: {0} | proceso: {1} | usuario: {2}' -f (Fmt $q[0].TimeCreated.ToUniversalTime()), (Corta-Msg ([string]$q[0].Properties[0].Value) 90), $q[0].Properties[6].Value)
+    }
+} catch { }
+
+# 1) Eventos directos desde el ultimo boot
+$EVENTOS = @(
+    @{ T = 'Security log borrado (1102)'; F = @{ LogName = 'Security'; Id = 1102 }; B = 6 },
+    @{ T = 'System log borrado (104)'; F = @{ LogName = 'System'; Id = 104 }; B = 6 },
+    @{ T = 'Cambio de hora del sistema'; F = @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 1 }; B = 2 },
+    @{ T = 'Apagado sucio / reinicio inesperado'; F = @{ LogName = 'System'; Id = 41, 6008 }; B = 1 },
+    @{ T = 'Defender: amenaza detectada / accion tomada'; F = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117 }; B = 4 },
+    @{ T = 'Defender: proteccion en tiempo real DESACTIVADA'; F = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5001 }; B = 6 }
+)
 foreach ($e in $EVENTOS) {
-    $f = $e.F.Clone(); $f.StartTime = (Get-Date).AddHours(-$Horas)
+    $f = $e.F.Clone(); $f.StartTime = $bootLocal
     foreach ($x in @(Get-WinEvent -FilterHashtable $f)) {
-        $msg = (([string]$x.Message) -replace '\s+', ' ')
-        if ($e.R -and $msg -notmatch $e.R) { continue }
-        if ($msg.Length -gt 140) { $msg = $msg.Substring(0, 140) }
-        $ev.Add((New-Hallazgo $x.TimeCreated.ToUniversalTime() "$($e.T) (ID $($x.Id)): $msg" $e.B $null))
+        $h = New-Hallazgo $x.TimeCreated.ToUniversalTime() ("$($e.T) (ID $($x.Id)): " + (Corta-Msg ([string]$x.Message))) $e.B $null
+        if ($e.B -ge 4) { $h.Tag = 'ALERTA' }
+        $ev.Add($h)
     }
 }
+
+# 2) Servicios/drivers instalados (7045): solo drivers .sys o servicios que corren desde carpetas de usuario
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $bootLocal })) {
+    if ($x.Properties.Count -lt 2) { continue }
+    $svc = [string]$x.Properties[0].Value
+    $ip = [Environment]::ExpandEnvironmentVariables(([string]$x.Properties[1].Value).Trim('"'))
+    $ip = ($ip -replace '^\\\?\?\\', '') -replace '^\\SystemRoot', $env:WINDIR
+    if ($ip -match '^(.+?\.(sys|exe|dll))') { $ip = $Matches[1] }
+    $lowIp = $ip.ToLower()
+    $esDrv = $lowIp.EndsWith('.sys')
+    $enUsr = (En-Usuario $lowIp) -or ($lowIp -match '\\temp\\|\\appdata\\|\\users\\')
+    if (-not ($esDrv -or $enUsr)) { continue }
+    $abuso = $false
+    foreach ($dn in $DriversAbuso) { if ($lowIp.Contains($dn)) { $abuso = $true; break } }
+    $b = 0
+    if ($esDrv) { $b += 4 }
+    if ($enUsr) { $b += 3 }
+    if ($abuso) { $b += 3 }
+    $tipoSv = if ($esDrv) { 'driver kernel' } else { 'servicio' }
+    $nota = ''
+    if ($abuso) { $nota = '  [driver de la lista BYOVD]' }
+    $h = New-Hallazgo $x.TimeCreated.ToUniversalTime() "Service install (7045): $tipoSv '$svc' -> $ip$nota" $b $lowIp
+    if ($b -ge 5) { $h.Tag = 'ALERTA' }
+    $ev.Add($h)
+}
+
+# 3) Defender: exclusiones cambiadas (con hora; Get-MpPreference no la da)
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 5007; StartTime = $bootLocal })) {
+    $msg = ([string]$x.Message) -replace '\s+', ' '
+    if ($msg -notmatch 'Exclusions') { continue }
+    $ms = [regex]::Matches($msg, 'Exclusions\\(Paths|Processes|Extensions|IpAddresses)\\(.+?)\s*=\s*0x')
+    if (-not $ms.Count) { continue }
+    $m = $ms[$ms.Count - 1]
+    $valEx = $m.Groups[2].Value
+    $b = 4
+    if ($m.Groups[1].Value -eq 'Paths' -and $valEx -match 'Downloads|Desktop|Temp|AppData') { $b = 6 }
+    $h = New-Hallazgo $x.TimeCreated.ToUniversalTime() "Defender exclusion modificada (5007, $($m.Groups[1].Value)): $valEx" $b $null 'ALERTA'
+    $ev.Add($h)
+}
+
+# 4) Code Integrity: drivers que Windows se nego a cargar (intento de cargar un driver sin firma / de la blocklist)
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3023, 3033, 3063, 3064, 3077; StartTime = $bootLocal })) {
+    $msg = ([string]$x.Message) -replace '\s+', ' '
+    $fp = ''
+    if ($msg -match '(\\Device\\HarddiskVolume\d+\\\S+?\.(sys|dll|exe))') { $fp = $Matches[1] }
+    $b = 5
+    if ($fp -match '\\Users\\|\\Temp\\|\\ProgramData\\') { $b += 2 }
+    $h = New-Hallazgo $x.TimeCreated.ToUniversalTime() "CodeIntegrity bloqueo (ID $($x.Id)): $(if ($fp) { $fp } else { Corta-Msg $msg })" $b $null 'ALERTA'
+    $ev.Add($h)
+}
+
+# 5) Crash de Roblox: el modulo que fallo dice si habia algo inyectado
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $bootLocal })) {
+    $pr = $x.Properties
+    if ($pr.Count -lt 12) { continue }
+    if ([string]$pr[0].Value -notmatch 'roblox') { continue }
+    $modN = [string]$pr[3].Value
+    $modP = [string]$pr[11].Value
+    $lowM = $modP.ToLower()
+    $b = 0
+    $nota = ''
+    if ($lowM -and -not $lowM.StartsWith($env:WINDIR.ToLower()) -and -not (Es-Roblox $lowM)) { $b = 7; $nota = '  [modulo fuera de Windows/Roblox: posible DLL inyectada]' }
+    $h = New-Hallazgo $x.TimeCreated.ToUniversalTime() "Roblox crash (1000): modulo $modN -> $modP$nota" $b $(if ($b -ge 7) { $lowM } else { $null })
+    if ($b -ge 7) { $h.Tag = 'ALERTA' }
+    $ev.Add($h)
+}
 $ev = Set-Score $ev
-foreach ($x in $ev) { if ($x.Texto -match '^(LOGS BORRADOS|Cambio de hora|Defender|CodeIntegrity)') { $x.Tag = 'ALERTA' } }
 Show-Items $ev 30
 foreach ($h in $ev) { if ($h) { $Todos.Add($h) } }
 
@@ -1927,7 +2301,7 @@ foreach ($h in $def) { if ($h) { $Todos.Add($h) } }
 # ---------------------------------------------------------------- resumen
 Seccion 'RESUMEN: lo mas sospechoso (puntaje >= 6)' -Detalle
 $top = @($Todos | Where-Object { $_.Score -ge 6 } | Sort-Object Score -Descending | Select-Object -First 12)
-if ($top.Count) { $top | ForEach-Object { Write-Linea $_ } } else { Write-Host 'Nada con puntaje alto.' }
+if ($top.Count) { $top | ForEach-Object { Write-Linea $_ } } else { Write-Host 'Ningun artefacto con score >= 6.' }
 
 Seccion 'LINEA DE TIEMPO alrededor de Roblox (solo items con algo raro)' -Detalle
 $tl = @($Todos | Where-Object { $_.Rel -and $_.Base -gt 0 -and $_.Dt } | Sort-Object Dt | Select-Object -First 50)
@@ -1937,7 +2311,7 @@ if ($tl.Count) {
         Write-Host ('{0}  [{1}] {2}' -f (Fmt $i.Dt), (Get-Nivel $i.Score), $t)
         Write-Host "                     -> $($i.Rel)"
     }
-} else { Write-Host 'Nada raro cerca de las sesiones de Roblox.' }
+} else { Write-Host 'Nada raro alrededor de las sesiones de Roblox.' }
 
 # ---------------------------------------------------------------- VEREDICTO
 Seccion 'VEREDICTO' -Detalle
@@ -1959,8 +2333,8 @@ foreach ($f in $flags) {
     if ($f.Rel) { Write-Host "  Roblox: $($f.Rel)" }
 }
 Write-Host ''
-Write-Host 'Guia: ALTO >= 9, MEDIO 6-8. Puntaje = rareza del archivo/evento + cercania a Roblox.'
-Write-Host 'Es evidencia para revisar a mano, no un veredicto (puede haber falsos positivos).'
+Write-Host 'Lectura: ALTO >= 9 | MEDIO 6-8. Score = rareza del artefacto + cercania temporal a Roblox.'
+Write-Host 'Cada lead se corrobora a mano (hash, firma, ruta, hora) antes de actuar.'
 
 # Solo cuenta como cheating si se ejecuto en este encendido de la PC y a la vez que Roblox
 $boot = $BootTime
@@ -2012,13 +2386,13 @@ $herrOk = @($filasH | Where-Object { $_.Ok })
 $alertas = @($Todos | Where-Object { $_.Tag -eq 'ALERTA' } | Sort-Object Score -Descending)
 $sospechas = @($flags | Where-Object { $_.Tag -ne 'HERR' -and $_.Tag -ne 'ALERTA' -and ($pruebas -notcontains $_) })
 
-if ($confirmadas.Count) { $titulo = 'THIS USER IS CHEATING LMAO'; $color = '#FF4D5E'; $sub = 'Cheat ejecutado junto con Roblox' }
-elseif (@($fuera | Where-Object { -not $_.SoloDescargado }).Count) { $titulo = 'Cheats out instance'; $color = '#FFC44D'; $sub = 'Hay rastros de cheat, pero no junto con Roblox: no alcanza para banear' }
-elseif ($fuera.Count) { $titulo = 'Cheats descargados en la PC'; $color = '#FFC44D'; $sub = 'Hay cheats conocidos en la PC, pero no hay evidencia de que se hayan ejecutado ni usado con Roblox' }
-elseif ($herrOk.Count) { $titulo = 'Herramientas sospechosas'; $color = '#FF9F4D'; $sub = 'Herramienta de memoria/inyeccion usada junto con Roblox' }
-elseif ($filasH.Count) { $titulo = 'Herramientas encontradas'; $color = '#FFD84D'; $sub = 'Sin prueba de cheat, pero hay herramientas de memoria/inyeccion en el equipo' }
-elseif ($alertas.Count) { $titulo = 'Alertas en el sistema'; $color = '#FFB84D'; $sub = "Sin prueba de cheat, pero hay $($alertas.Count) alerta(s): logs borrados, Defender, entorno o hooks" }
-else { $titulo = 'Todo limpio'; $color = '#4DE38A'; $sub = 'No se encontraron rastros' }
+if ($confirmadas.Count) { $titulo = 'THIS USER IS CHEATING LMAO'; $color = '#FF4D5E'; $sub = 'Ejecucion de cheat dentro de una sesion de Roblox (Instance)' }
+elseif (@($fuera | Where-Object { -not $_.SoloDescargado }).Count) { $titulo = 'Cheats Outstance'; $color = '#FFC44D'; $sub = 'Rastros de cheat desde el ultimo boot, pero ninguno cae dentro de una sesion de Roblox' }
+elseif ($fuera.Count) { $titulo = 'Cheats en disco'; $color = '#FFC44D'; $sub = 'Archivos de cheat presentes; sin BAM/Prefetch/proceso que pruebe ejecucion' }
+elseif ($herrOk.Count) { $titulo = 'Herramientas sospechosas'; $color = '#FF9F4D'; $sub = 'Herramienta de memoria/inyeccion activa durante una sesion de Roblox' }
+elseif ($filasH.Count) { $titulo = 'Herramientas encontradas'; $color = '#FFD84D'; $sub = 'Herramientas de memoria/inyeccion en la PC; sin prueba de uso contra Roblox' }
+elseif ($alertas.Count) { $titulo = 'Alertas en el sistema'; $color = '#FFB84D'; $sub = "$($alertas.Count) alerta(s) de integridad: logs, Defender, drivers o entorno. Sin cheat identificado" }
+else { $titulo = 'Todo limpio'; $color = '#4DE38A'; $sub = 'Sin rastros desde el ultimo boot' }
 if ($Bloqueados.Count) { $sub = ("$sub  |  $($Bloqueados.Count) archivo(s) bloqueados por el antivirus: revisar").Trim(' |') }
 
 Microsoft.PowerShell.Utility\Write-Host ('  [' + (([string][char]0x2588) * 20) + ']  100%  listo') -ForegroundColor DarkMagenta
@@ -2029,12 +2403,12 @@ Show "  >>> $titulo" $ccon[$color]
 Show "      $sub" 'DarkGray'
 Show ''
 foreach ($f in $filas) {
-    $est = if ($f.Ok) { 'CON ROBLOX' } elseif ($f.SoloDescargado) { 'DESCARGADO, sin evidencia de ejecucion' } else { 'fuera de Roblox' }
-    $cuando = if ($f.SoloDescargado -and -not $f.Ok) { 'descargado' } else { 'ejecutado' }
+    $est = if ($f.Ok) { 'ROBLOX INSTANCE' } elseif ($f.SoloDescargado) { 'EN DISCO, sin evidencia de ejecucion' } else { 'ROBLOX OUTSTANCE' }
+    $cuando = if ($f.SoloDescargado -and -not $f.Ok) { 'en disco' } else { 'ejecutado' }
     Show "  [$($f.Tipo)] [$est] $($cuando): $($f.Hora)  $($f.Path)" 'Yellow'
 }
 foreach ($f in $filasH) {
-    $est = if ($f.Ok) { 'CON ROBLOX' } else { 'presente' }
+    $est = if ($f.Ok) { 'ROBLOX INSTANCE' } else { 'presente' }
     Show "  [HERRAMIENTA] $($f.Tipo) [$est] $($f.N) rastro(s), ultimo: $($f.Hora)" 'DarkYellow'
 }
 foreach ($a in ($alertas | Select-Object -First 15)) {
@@ -2047,9 +2421,9 @@ Show ''
 Show ("  Escaneo terminado en {0:N0}s. El detalle completo esta en la ventana de resultados." -f $sw.Elapsed.TotalSeconds) 'DarkGray'
 
 # texto para "Copiar resumen"
-$resumenTxt = "CHEAT FUCKER - $titulo`r`n$sub`r`nEscaneo: $(Fmt (Get-Date)) | PC encendida: $(Fmt $boot)`r`n"
+$resumenTxt = "CHEAT FUCKER - $titulo`r`n$sub`r`nEscaneo: $(Fmt (Get-Date)) | PC encendida: $(Fmt $boot)`r`n$script:RobloxResumen`r`n"
 foreach ($f in $filas) {
-    $estT = if ($f.Ok) { 'CON ROBLOX' } elseif ($f.SoloDescargado) { 'DESCARGADO, sin ejecutar' } else { 'fuera de Roblox' }
+    $estT = if ($f.Ok) { 'ROBLOX INSTANCE' } elseif ($f.SoloDescargado) { 'EN DISCO, sin ejecutar' } else { 'ROBLOX OUTSTANCE' }
     $resumenTxt += "[$($f.Tipo)] $estT | $($f.Hora) | $($f.Path)`r`n"
 }
 foreach ($f in $filasH) { $resumenTxt += "[HERRAMIENTA] $($f.Tipo) | $($f.N) rastro(s) | ultimo: $($f.Hora)`r`n" }
@@ -2200,7 +2574,7 @@ try {
 '@)
     $panel = $win.FindName('Panel'); $ban = $win.FindName('Banner'); $stats = $win.FindName('Stats')
     $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { '  (!) reciente' } else { '' }
-    $win.FindName('Info').Text = "by fflagsmade   |   escaneo $(Fmt (Get-Date))   |   PC encendida $(Fmt $boot)$avisoBoot   |   desde el encendido (~${Horas}h)   |   $([int]$sw.Elapsed.TotalSeconds)s"
+    $win.FindName('Info').Text = "by fflagsmade   |   escaneo $(Fmt (Get-Date))   |   PC encendida $(Fmt $boot)$avisoBoot   |   $script:RobloxResumen   |   desde el encendido (~${Horas}h)   |   $([int]$sw.Elapsed.TotalSeconds)s"
     $iconoVeredicto = if ($color -eq '#FF4D5E') { [Char]::ConvertFromUtf32(0x1F534) } elseif ($color -eq '#4DE38A') { [Char]::ConvertFromUtf32(0x1F7E2) } else { [Char]::ConvertFromUtf32(0x1F7E0) }
     $tt = $win.FindName('TitleTxt'); $tt.Text = "$iconoVeredicto  $titulo"; $tt.Foreground = (Br $color)
     $win.FindName('SubTxt').Text = $sub
@@ -2222,13 +2596,135 @@ try {
         [Windows.Controls.Grid]::SetColumn($s, $i); [void]$stats.Children.Add($s)
     }
 
+    # ---- tarjeta de estado: Roblox (PID / uptime) y ultimo boot
+    function Dato($lbl, $val, $col) {
+        $b = New-Object Windows.Controls.Border
+        $b.Background = (Br '#161826'); $b.CornerRadius = [Windows.CornerRadius]::new(12)
+        $b.Padding = [Windows.Thickness]::new(14, 10, 14, 10); $b.Margin = [Windows.Thickness]::new(4, 0, 4, 0)
+        $sp = New-Object Windows.Controls.StackPanel
+        $z = Tx $lbl 10 '#8B8FA8' $true
+        $a = Tx $val 14 $col $true
+        $a.Margin = [Windows.Thickness]::new(0, 3, 0, 0)
+        [void]$sp.Children.Add($z); [void]$sp.Children.Add($a); $b.Child = $sp
+        $b
+    }
+    $ri = $script:RbInfo
+    $horaBoot = (Fmt $boot).Substring(11, 5)
+    $colBoot = if ($ri.MinBoot -le 20) { '#FFC44D' } else { '#4DE3FF' }
+    if ($ri.Abierto) {
+        $d0 = Dato 'ROBLOX' ("ABIERTO  |  PID {0}" -f $ri.Pid) '#4DE38A'
+        $d1 = Dato 'UPTIME' ("{0}  (desde {1})" -f (Fmt-Dur $ri.Min), (Fmt $ri.Ini).Substring(11, 5)) '#FFFFFF'
+        $d2 = Dato 'LANZADO POR' $ri.Padre '#FFFFFF'
+    } else {
+        $d0 = Dato 'ROBLOX' 'CERRADO' '#FFB84D'
+        $d1 = Dato 'ULTIMA SESION' $(if ($ri.UltFin) { 'cerro hace ' + (Fmt-Dur ([int]($Ahora - $ri.UltFin).TotalMinutes)) } else { 'ninguna desde el boot' }) '#FFFFFF'
+        $d2 = Dato 'SESIONES' ("{0} desde el boot" -f $Ses.Count) '#FFFFFF'
+    }
+    $d3 = Dato 'ULTIMO BOOT' ("{0}  |  hace {1}" -f $horaBoot, (Fmt-Dur $ri.MinBoot)) $colBoot
+    $gridE = New-Object Windows.Controls.Grid
+    $gridE.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
+    $ixE = 0
+    foreach ($dd in @($d0, $d1, $d2, $d3)) {
+        $gridE.ColumnDefinitions.Add((New-Object Windows.Controls.ColumnDefinition))
+        [Windows.Controls.Grid]::SetColumn($dd, $ixE); [void]$gridE.Children.Add($dd); $ixE++
+    }
+    [void]$panel.Children.Add($gridE)
+
+    # ---- timeline: boot -> ahora, con las sesiones de Roblox sombreadas y los hallazgos como puntos
+    $tl0 = $boot; $tl1 = $Ahora
+    if (($tl1 - $tl0).TotalSeconds -lt 60) { $tl1 = $tl0.AddSeconds(60) }
+    $tlTicks = @{}
+    $tlTicks[$tl0.Ticks] = $tl0; $tlTicks[$tl1.Ticks] = $tl1
+    $tlSes = New-Object System.Collections.Generic.List[object]
+    foreach ($ss in $Ses) {
+        $sa = $ss.Ini; $sb2 = $ss.Fin
+        if ($sa -lt $tl0) { $sa = $tl0 }
+        if ($sb2 -gt $tl1) { $sb2 = $tl1 }
+        if ($sb2 -gt $sa) { $tlSes.Add([pscustomobject]@{ A = $sa; B = $sb2 }); $tlTicks[$sa.Ticks] = $sa; $tlTicks[$sb2.Ticks] = $sb2 }
+    }
+    $tlEv = @($Todos | Where-Object { $_.Dt -and $_.Base -gt 0 -and $_.Score -ge 3 -and $_.Dt -ge $tl0 -and $_.Dt -le $tl1 } | Sort-Object Score -Descending | Select-Object -First 60)
+    foreach ($ee in $tlEv) { $tlTicks[$ee.Dt.Ticks] = $ee.Dt }
+    $tlCortes = @($tlTicks.Values | Sort-Object)
+    $tlIdx = @{}
+    for ($ci = 0; $ci -lt $tlCortes.Count; $ci++) { $tlIdx[$tlCortes[$ci].Ticks] = $ci }
+    $tlN = $tlCortes.Count - 1
+
+    $tlCard = New-Object Windows.Controls.Border
+    $tlCard.Background = (Br '#161826'); $tlCard.CornerRadius = [Windows.CornerRadius]::new(12)
+    $tlCard.Padding = [Windows.Thickness]::new(16, 12, 16, 12); $tlCard.Margin = [Windows.Thickness]::new(4, 12, 4, 0)
+    $tlStack = New-Object Windows.Controls.StackPanel
+    $tlHead = New-Object Windows.Controls.StackPanel; $tlHead.Orientation = 'Horizontal'
+    $tlT = Tx 'TIMELINE desde el ultimo boot' 11 '#8B8FA8' $true; $tlT.Margin = [Windows.Thickness]::new(0, 0, 18, 0)
+    [void]$tlHead.Children.Add($tlT)
+    $bloque = [string][char]0x2588; $punto = [string][char]0x25CF
+    foreach ($lg in @(@(($bloque + ' Roblox Instance'), '#4DE3FF'), @(($punto + ' ALTO'), '#FF4D5E'), @(($punto + ' MEDIO'), '#FF9F4D'), @(($punto + ' bajo'), '#FFD84D'))) {
+        $lt = Tx $lg[0] 10.5 $lg[1]; $lt.Margin = [Windows.Thickness]::new(0, 0, 14, 0)
+        [void]$tlHead.Children.Add($lt)
+    }
+    [void]$tlStack.Children.Add($tlHead)
+
+    $tlGrid = New-Object Windows.Controls.Grid
+    $tlGrid.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
+    for ($ci = 0; $ci -lt $tlN; $ci++) {
+        $cdef = New-Object Windows.Controls.ColumnDefinition
+        $cdef.Width = [Windows.GridLength]::new([Math]::Max(1.0, ($tlCortes[$ci + 1] - $tlCortes[$ci]).TotalSeconds), [Windows.GridUnitType]::Star)
+        $tlGrid.ColumnDefinitions.Add($cdef)
+    }
+    foreach ($hRow in @(22, 26, 16)) {
+        $rdef = New-Object Windows.Controls.RowDefinition
+        $rdef.Height = [Windows.GridLength]::new($hRow)
+        $tlGrid.RowDefinitions.Add($rdef)
+    }
+    # linea base
+    $tlLine = New-Object Windows.Controls.Border
+    $tlLine.Background = (Br '#2A2D45'); $tlLine.Height = 2; $tlLine.VerticalAlignment = 'Center'
+    [Windows.Controls.Grid]::SetRow($tlLine, 1); [Windows.Controls.Grid]::SetColumn($tlLine, 0); [Windows.Controls.Grid]::SetColumnSpan($tlLine, $tlN)
+    [void]$tlGrid.Children.Add($tlLine)
+    # sesiones de Roblox
+    foreach ($sx in $tlSes) {
+        $c0 = $tlIdx[$sx.A.Ticks]; $c1 = $tlIdx[$sx.B.Ticks]
+        $band = New-Object Windows.Controls.Border
+        $band.Background = (Br '#173B4A'); $band.BorderBrush = (Br '#4DE3FF'); $band.BorderThickness = [Windows.Thickness]::new(1)
+        $band.CornerRadius = [Windows.CornerRadius]::new(5)
+        $minS = [int]($sx.B - $sx.A).TotalMinutes
+        $lbS = Tx ("Roblox {0}-{1}  ({2})" -f $sx.A.ToLocalTime().ToString('HH:mm'), $sx.B.ToLocalTime().ToString('HH:mm'), (Fmt-Dur $minS)) 10 '#BFEFFF'
+        $lbS.TextTrimming = 'CharacterEllipsis'; $lbS.TextWrapping = 'NoWrap'; $lbS.VerticalAlignment = 'Center'; $lbS.Margin = [Windows.Thickness]::new(6, 0, 4, 0)
+        $band.Child = $lbS
+        [Windows.Controls.Grid]::SetRow($band, 0); [Windows.Controls.Grid]::SetColumn($band, $c0); [Windows.Controls.Grid]::SetColumnSpan($band, [Math]::Max(1, $c1 - $c0))
+        [void]$tlGrid.Children.Add($band)
+    }
+    # hallazgos
+    foreach ($ee in $tlEv) {
+        $ci = $tlIdx[$ee.Dt.Ticks]
+        $mk = New-Object Windows.Shapes.Ellipse
+        $mk.Width = 11; $mk.Height = 11
+        $colM = if ($ee.Score -ge 9) { '#FF4D5E' } elseif ($ee.Score -ge 6) { '#FF9F4D' } else { '#FFD84D' }
+        $mk.Fill = (Br $colM); $mk.Stroke = (Br '#0D0F1A'); $mk.StrokeThickness = 1.5
+        $txM = $ee.Texto; if ($txM.Length -gt 170) { $txM = $txM.Substring(0, 170) + '...' }
+        $mk.ToolTip = ("{0}  [{1} {2}]`n{3}{4}" -f (Fmt $ee.Dt), (Get-Nivel $ee.Score), $ee.Score, $txM, $(if ($ee.Rel) { "`n" + $ee.Rel } else { '' }))
+        $mk.VerticalAlignment = 'Center'
+        if ($ci -ge $tlN) { $ci = $tlN - 1; $mk.HorizontalAlignment = 'Right'; $mk.Margin = [Windows.Thickness]::new(0, 0, -5.5, 0) }
+        else { $mk.HorizontalAlignment = 'Left'; $mk.Margin = [Windows.Thickness]::new(-5.5, 0, 0, 0) }
+        [Windows.Controls.Grid]::SetRow($mk, 1); [Windows.Controls.Grid]::SetColumn($mk, $ci)
+        [Windows.Controls.Panel]::SetZIndex($mk, 5)
+        [void]$tlGrid.Children.Add($mk)
+    }
+    # ejes
+    $axL = Tx ('BOOT  ' + $tl0.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axL.HorizontalAlignment = 'Left'
+    $axR = Tx ('AHORA  ' + $Ahora.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axR.HorizontalAlignment = 'Right'
+    foreach ($ax in @($axL, $axR)) { [Windows.Controls.Grid]::SetRow($ax, 2); [Windows.Controls.Grid]::SetColumn($ax, 0); [Windows.Controls.Grid]::SetColumnSpan($ax, $tlN); [void]$tlGrid.Children.Add($ax) }
+    [void]$tlStack.Children.Add($tlGrid)
+    if (-not $tlEv.Count) { $tlN0 = Tx 'Sin hallazgos con fecha desde el ultimo boot.' 10.5 '#8B8FA8'; $tlN0.Margin = [Windows.Thickness]::new(0, 6, 0, 0); [void]$tlStack.Children.Add($tlN0) }
+    $tlCard.Child = $tlStack
+    [void]$panel.Children.Add($tlCard)
+
     # evidencia
     if ($filas.Count) {
         [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT' ([Char]::ConvertFromUtf32(0x1F480))))
         foreach ($f in ($filas | Sort-Object @{ Expression = 'Ok'; Descending = $true })) {
-            $chipEstado = if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#E0364A') } elseif ($f.SoloDescargado) { @('DESCARGADO, SIN EJECUTAR', '#FFFFFF', '#8A6D1F') } else { @('FUERA DE ROBLOX', '#C9CCDD', '#2A2D45') }
+            $chipEstado = if ($f.Ok) { @('ROBLOX INSTANCE', '#FFFFFF', '#E0364A') } elseif ($f.SoloDescargado) { @('SOLO EN DISCO', '#FFFFFF', '#8A6D1F') } else { @('ROBLOX OUTSTANCE', '#C9CCDD', '#2A2D45') }
             $chips = @(@($f.Tipo, '#FFFFFF', '#B02A3E'), $chipEstado)
-            $lblHora = if ($f.SoloDescargado -and -not $f.Ok) { "Descargado: $($f.Hora)" } else { "Hora de ejecucion: $($f.Hora)" }
+            $lblHora = if ($f.SoloDescargado -and -not $f.Ok) { "Visto en disco: $($f.Hora)" } else { "Ultima ejecucion: $($f.Hora)" }
             $colAcento = if ($f.Ok) { '#FF4D5E' } elseif ($f.SoloDescargado) { '#D9A72C' } else { '#666A80' }
             [void]$panel.Children.Add((Tarjeta $colAcento $chips $null @(@($lblHora, '#B9A6FF', ''), @($f.Path, '#C9CCDD', 'Consolas'))))
         }
@@ -2237,7 +2733,7 @@ try {
     if ($filasH.Count) {
         [void]$panel.Children.Add((Titulo-UI 'HERRAMIENTAS DE MEMORIA / INYECCION' ([Char]::ConvertFromUtf32(0x1F6E0))))
         foreach ($f in $filasH) {
-            $chips = @(@('HERRAMIENTA', '#FFFFFF', '#7C4DFF'), $(if ($f.Ok) { @('CON ROBLOX', '#FFFFFF', '#D9722C') } else { @('PRESENTE', '#C9CCDD', '#2A2D45') }))
+            $chips = @(@('HERRAMIENTA', '#FFFFFF', '#7C4DFF'), $(if ($f.Ok) { @('ROBLOX INSTANCE', '#FFFFFF', '#D9722C') } else { @('PRESENTE', '#C9CCDD', '#2A2D45') }))
             $det = $f.Detalle; if ($det.Length -gt 200) { $det = $det.Substring(0, 200) + '...' }
             $lin = @(@("$($f.N) rastro(s)  |  ultimo: $($f.Hora)", '#B9A6FF', ''), @($det, '#C9CCDD', 'Consolas'))
             if ($f.Rel) { $lin += , @($f.Rel, '#FFC44D', '') }
@@ -2326,7 +2822,7 @@ try {
         $t.Margin = [Windows.Thickness]::new(0, 10, 0, 0); [void]$panel.Children.Add($t)
     }
     if (-not $filas.Count -and -not $filasH.Count -and -not $sospechas.Count -and -not $alertas.Count) {
-        $t = Tx 'Nada que reportar. Si Roblox no estaba abierto, vuelve a correr el escaneo con Roblox abierto.' 13 '#8B8FA8'
+        $t = Tx 'Sin hallazgos desde el ultimo boot. Si Roblox estaba cerrado, la correlacion temporal solo usa logs y BAM.' 13 '#8B8FA8'
         $t.Margin = [Windows.Thickness]::new(0, 20, 0, 0); $t.TextAlignment = 'Center'; [void]$panel.Children.Add($t)
     }
     $t = Tx 'Es evidencia para revisar a mano, no una sentencia: puede haber falsos positivos.' 11 '#4F536E'
