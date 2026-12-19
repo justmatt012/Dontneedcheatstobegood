@@ -890,7 +890,7 @@ rule Packed_Protected_Loader_Heuristic
 
 # ---------------------------------------------------------------- utilidades
 function Fmt-Dur([int]$min) {
-    if ($min -lt 1) { return 'menos de 1 min' }
+    if ($min -lt 1) { return '<1 min' }
     if ($min -lt 60) { return "$min min" }
     $h = [Math]::Floor($min / 60); $m = $min % 60
     if ($h -lt 24) { return "${h}h ${m}min" }
@@ -1276,15 +1276,13 @@ Show '  █     █████ ████  █████   █     ██�
 Show '  █     █   █ █     █   █   █     █     █   █ █     █  █  █     █  █ ' 'DarkCyan'
 Show '   ████ █   █ █████ █   █   █     █      ███   ████ █   █ █████ █   █' 'Cyan'
 Show ''
-Show '    scanner de ejecutores, inyectores y overlays para Roblox' 'Gray'
 Show '    by fflagsmade' 'DarkGray'
-Show ('    v2.4  |  desde el encendido (~' + $Horas + 'h)  |  margen: +/-' + $Margen + ' min') 'DarkGray'
+$minsDesdeBoot = [int]($Ahora - $BootTime).TotalMinutes
+Show ('    v2.4  |  Boot time: ' + (Fmt $BootTime) + '  (' + (Fmt-Dur $minsDesdeBoot) + ' ago)') 'DarkGray'
 Show ('  ' + ([string][char]0x2500 * 72)) 'DarkMagenta'
 Show ''
-$minsDesdeBoot = [int]($Ahora - $BootTime).TotalMinutes
-Show "  PC encendida desde: $(Fmt $BootTime)  ($minsDesdeBoot min atras)" 'Cyan'
 if ($minsDesdeBoot -le 20) {
-    Show '  ! La PC se encendio hace muy poco. Si alguien reinicio justo antes de este escaneo, BAM y USB anteriores a este encendido ya no se pueden leer: puede ser para ocultar algo, o solo que acaba de prender la PC.' 'Yellow'
+    Show '  ! Boot reciente: BAM y USB previos a este arranque ya no son legibles. Reinicio justo antes del scan = posible limpieza, o simplemente prendieron la PC.' 'Yellow'
 }
 Show ''
 $script:TotalPasos = 13 - [int][bool]$SinUsn - [int][bool]$SinMemoria - [int][bool]$SinHuellas
@@ -1299,7 +1297,7 @@ Seccion 'Sesiones de Roblox detectadas'
 # --- Roblox: PID, tiempo de ejecucion y ultimo reinicio de la PC ---
 $RobloxLineas = New-Object System.Collections.Generic.List[string]
 $minBoot = [int]($Ahora - $BootTime).TotalMinutes
-$RobloxLineas.Add(('Ultimo reinicio de la PC: {0}  (hace {1})' -f (Fmt $BootTime), (Fmt-Dur $minBoot)))
+$RobloxLineas.Add(('Boot time: {0}  ({1} ago)' -f (Fmt $BootTime), (Fmt-Dur $minBoot)))
 $RobloxLineas.Add('Scope: solo artefactos posteriores a ese boot. Cerrar Roblox no limpia nada, sus rastros siguen contando.')
 $rbAbiertos = @($RobloxProcs | Sort-Object CreationDate)
 $script:RbInfo = [pscustomobject]@{ Abierto = $false; Pid = 0; Nombre = ''; Ini = $null; Min = 0; Padre = ''; UltFin = $null; MinBoot = $minBoot }
@@ -1308,29 +1306,29 @@ if ($rbAbiertos.Count) {
     $pd0 = $cim | Where-Object { $_.ProcessId -eq $p0.ParentProcessId } | Select-Object -First 1
     $script:RbInfo.Abierto = $true; $script:RbInfo.Pid = [int]$p0.ProcessId; $script:RbInfo.Nombre = $p0.Name
     $script:RbInfo.Ini = $p0.CreationDate.ToUniversalTime(); $script:RbInfo.Min = [int]($Ahora - $script:RbInfo.Ini).TotalMinutes
-    $script:RbInfo.Padre = $(if ($pd0) { '{0} ({1})' -f $pd0.Name, $pd0.ProcessId } else { 'ya no existe' })
+    $script:RbInfo.Padre = $(if ($pd0) { '{0} ({1})' -f $pd0.Name, $pd0.ProcessId } else { 'gone' })
     foreach ($rp0 in $rbAbiertos) {
         $ini0 = $rp0.CreationDate.ToUniversalTime()
         $padre = $cim | Where-Object { $_.ProcessId -eq $rp0.ParentProcessId } | Select-Object -First 1
-        $padreTxt = if ($padre) { '{0} (PID {1})' -f $padre.Name, $padre.ProcessId } else { 'ya no existe (PID {0})' -f $rp0.ParentProcessId }
-        $RobloxLineas.Add(('Roblox ABIERTO: {0} PID {1} | iniciado {2} | lleva abierto {3} | padre: {4}' -f $rp0.Name, $rp0.ProcessId, (Fmt $ini0), (Fmt-Dur ([int]($Ahora - $ini0).TotalMinutes)), $padreTxt))
+        $padreTxt = if ($padre) { '{0} (PID {1})' -f $padre.Name, $padre.ProcessId } else { 'gone (PID {0})' -f $rp0.ParentProcessId }
+        $RobloxLineas.Add(('Roblox: OPEN | {0} | PID {1} | Started: {2} | Uptime: {3} | Parent: {4}' -f $rp0.Name, $rp0.ProcessId, (Fmt $ini0), (Fmt-Dur ([int]($Ahora - $ini0).TotalMinutes)), $padreTxt))
     }
-    $script:RobloxResumen = 'Roblox PID {0} abierto hace {1}' -f $rbAbiertos[0].ProcessId, (Fmt-Dur ([int]($Ahora - $rbAbiertos[0].CreationDate.ToUniversalTime()).TotalMinutes))
+    $script:RobloxResumen = 'Roblox: PID {0} | Uptime: {1}' -f $rbAbiertos[0].ProcessId, (Fmt-Dur ([int]($Ahora - $rbAbiertos[0].CreationDate.ToUniversalTime()).TotalMinutes))
 } else {
     $ultima = @($Ses | Sort-Object Fin | Select-Object -Last 1)
     if ($ultima.Count) { $script:RbInfo.UltFin = $ultima[0].Fin
-        $RobloxLineas.Add(('Roblox CERRADO. Ultima sesion desde el reinicio: {0} -> {1}  (cerro hace {2})' -f (Fmt $ultima[0].Ini), (Fmt $ultima[0].Fin), (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))))
-        $script:RobloxResumen = 'Roblox cerrado (ultima sesion hace {0})' -f (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))
+        $RobloxLineas.Add(('Roblox: CLOSED | Last session: {0} -> {1}  (ended {2} ago)' -f (Fmt $ultima[0].Ini), (Fmt $ultima[0].Fin), (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))))
+        $script:RobloxResumen = 'Roblox: closed | Last session ended {0} ago' -f (Fmt-Dur ([int]($Ahora - $ultima[0].Fin).TotalMinutes))
     } else {
-        $RobloxLineas.Add('Roblox CERRADO y sin sesiones desde el ultimo reinicio.')
-        $script:RobloxResumen = 'Roblox cerrado, sin sesiones desde el reinicio'
+        $RobloxLineas.Add('Roblox: CLOSED | Sessions since boot: 0')
+        $script:RobloxResumen = 'Roblox: closed | No sessions since boot'
     }
 }
 foreach ($l in $RobloxLineas) { Nota $l }
 
 if ($Ses.Count) {
     foreach ($s in $Ses) { Nota ('{0} -> {1}  ({2} min, fuente: {3})' -f (Fmt $s.Ini), (Fmt $s.Fin), [int]($s.Fin - $s.Ini).TotalMinutes, $s.Src) }
-    Nota "Margen de correlacion: +/-$Margen min"
+    Nota "Correlation window: +/-$Margen min"
     Microsoft.PowerShell.Utility\Write-Host '      ' -NoNewline
     Microsoft.PowerShell.Utility\Write-Host ([string][char]0x2714 + " $($Ses.Count) sesion(es) de Roblox") -ForegroundColor Green
 } else {
@@ -2418,10 +2416,10 @@ foreach ($a in ($alertas | Select-Object -First 15)) {
 if ($alertas.Count -gt 15) { Show "  ... y $($alertas.Count - 15) alertas mas (en la ventana, en el detalle)" 'DarkGray' }
 foreach ($x in $Bloqueados.Keys) { Show "  [!] Bloqueado por el antivirus, no se pudo analizar: $x" 'DarkYellow' }
 Show ''
-Show ("  Escaneo terminado en {0:N0}s. El detalle completo esta en la ventana de resultados." -f $sw.Elapsed.TotalSeconds) 'DarkGray'
+Show ("  Scan time: {0:N0}s  |  Full detail: results window" -f $sw.Elapsed.TotalSeconds) 'DarkGray'
 
 # texto para "Copiar resumen"
-$resumenTxt = "CHEAT FUCKER - $titulo`r`n$sub`r`nEscaneo: $(Fmt (Get-Date)) | PC encendida: $(Fmt $boot)`r`n$script:RobloxResumen`r`n"
+$resumenTxt = "CHEAT FUCKER - $titulo`r`n$sub`r`nScan: $(Fmt (Get-Date)) | Boot time: $(Fmt $boot)`r`n$script:RobloxResumen`r`n"
 foreach ($f in $filas) {
     $estT = if ($f.Ok) { 'ROBLOX INSTANCE' } elseif ($f.SoloDescargado) { 'EN DISCO, sin ejecutar' } else { 'ROBLOX OUTSTANCE' }
     $resumenTxt += "[$($f.Tipo)] $estT | $($f.Hora) | $($f.Path)`r`n"
@@ -2573,8 +2571,8 @@ try {
 </Window>
 '@)
     $panel = $win.FindName('Panel'); $ban = $win.FindName('Banner'); $stats = $win.FindName('Stats')
-    $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { '  (!) reciente' } else { '' }
-    $win.FindName('Info').Text = "by fflagsmade   |   escaneo $(Fmt (Get-Date))   |   PC encendida $(Fmt $boot)$avisoBoot   |   $script:RobloxResumen   |   desde el encendido (~${Horas}h)   |   $([int]$sw.Elapsed.TotalSeconds)s"
+    $avisoBoot = if (([datetime]::UtcNow - $boot).TotalMinutes -le 20) { '  (!) recent' } else { '' }
+    $win.FindName('Info').Text = "by fflagsmade   |   Scan: $(Fmt (Get-Date))   |   Boot time: $(Fmt $boot)$avisoBoot   |   $script:RobloxResumen   |   Scan time: $([int]$sw.Elapsed.TotalSeconds)s"
     $iconoVeredicto = if ($color -eq '#FF4D5E') { [Char]::ConvertFromUtf32(0x1F534) } elseif ($color -eq '#4DE38A') { [Char]::ConvertFromUtf32(0x1F7E2) } else { [Char]::ConvertFromUtf32(0x1F7E0) }
     $tt = $win.FindName('TitleTxt'); $tt.Text = "$iconoVeredicto  $titulo"; $tt.Foreground = (Br $color)
     $win.FindName('SubTxt').Text = $sub
@@ -2612,15 +2610,15 @@ try {
     $horaBoot = (Fmt $boot).Substring(11, 5)
     $colBoot = if ($ri.MinBoot -le 20) { '#FFC44D' } else { '#4DE3FF' }
     if ($ri.Abierto) {
-        $d0 = Dato 'ROBLOX' ("ABIERTO  |  PID {0}" -f $ri.Pid) '#4DE38A'
-        $d1 = Dato 'UPTIME' ("{0}  (desde {1})" -f (Fmt-Dur $ri.Min), (Fmt $ri.Ini).Substring(11, 5)) '#FFFFFF'
-        $d2 = Dato 'LANZADO POR' $ri.Padre '#FFFFFF'
+        $d0 = Dato 'ROBLOX' ("OPEN  |  PID {0}" -f $ri.Pid) '#4DE38A'
+        $d1 = Dato 'UPTIME' ("{0}  (since {1})" -f (Fmt-Dur $ri.Min), (Fmt $ri.Ini).Substring(11, 5)) '#FFFFFF'
+        $d2 = Dato 'LAUNCHED BY' $ri.Padre '#FFFFFF'
     } else {
-        $d0 = Dato 'ROBLOX' 'CERRADO' '#FFB84D'
-        $d1 = Dato 'ULTIMA SESION' $(if ($ri.UltFin) { 'cerro hace ' + (Fmt-Dur ([int]($Ahora - $ri.UltFin).TotalMinutes)) } else { 'ninguna desde el boot' }) '#FFFFFF'
-        $d2 = Dato 'SESIONES' ("{0} desde el boot" -f $Ses.Count) '#FFFFFF'
+        $d0 = Dato 'ROBLOX' 'CLOSED' '#FFB84D'
+        $d1 = Dato 'LAST SESSION' $(if ($ri.UltFin) { 'ended ' + (Fmt-Dur ([int]($Ahora - $ri.UltFin).TotalMinutes)) + ' ago' } else { 'none since boot' }) '#FFFFFF'
+        $d2 = Dato 'SESSIONS' ("{0} since boot" -f $Ses.Count) '#FFFFFF'
     }
-    $d3 = Dato 'ULTIMO BOOT' ("{0}  |  hace {1}" -f $horaBoot, (Fmt-Dur $ri.MinBoot)) $colBoot
+    $d3 = Dato 'BOOT TIME' ("{0}  |  {1} ago" -f $horaBoot, (Fmt-Dur $ri.MinBoot)) $colBoot
     $gridE = New-Object Windows.Controls.Grid
     $gridE.Margin = [Windows.Thickness]::new(0, 14, 0, 0)
     $ixE = 0
@@ -2654,7 +2652,7 @@ try {
     $tlCard.Padding = [Windows.Thickness]::new(16, 12, 16, 12); $tlCard.Margin = [Windows.Thickness]::new(4, 12, 4, 0)
     $tlStack = New-Object Windows.Controls.StackPanel
     $tlHead = New-Object Windows.Controls.StackPanel; $tlHead.Orientation = 'Horizontal'
-    $tlT = Tx 'TIMELINE desde el ultimo boot' 11 '#8B8FA8' $true; $tlT.Margin = [Windows.Thickness]::new(0, 0, 18, 0)
+    $tlT = Tx 'TIMELINE since boot' 11 '#8B8FA8' $true; $tlT.Margin = [Windows.Thickness]::new(0, 0, 18, 0)
     [void]$tlHead.Children.Add($tlT)
     $bloque = [string][char]0x2588; $punto = [string][char]0x25CF
     foreach ($lg in @(@(($bloque + ' Roblox Instance'), '#4DE3FF'), @(($punto + ' ALTO'), '#FF4D5E'), @(($punto + ' MEDIO'), '#FF9F4D'), @(($punto + ' bajo'), '#FFD84D'))) {
@@ -2711,10 +2709,10 @@ try {
     }
     # ejes
     $axL = Tx ('BOOT  ' + $tl0.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axL.HorizontalAlignment = 'Left'
-    $axR = Tx ('AHORA  ' + $Ahora.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axR.HorizontalAlignment = 'Right'
+    $axR = Tx ('NOW  ' + $Ahora.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axR.HorizontalAlignment = 'Right'
     foreach ($ax in @($axL, $axR)) { [Windows.Controls.Grid]::SetRow($ax, 2); [Windows.Controls.Grid]::SetColumn($ax, 0); [Windows.Controls.Grid]::SetColumnSpan($ax, $tlN); [void]$tlGrid.Children.Add($ax) }
     [void]$tlStack.Children.Add($tlGrid)
-    if (-not $tlEv.Count) { $tlN0 = Tx 'Sin hallazgos con fecha desde el ultimo boot.' 10.5 '#8B8FA8'; $tlN0.Margin = [Windows.Thickness]::new(0, 6, 0, 0); [void]$tlStack.Children.Add($tlN0) }
+    if (-not $tlEv.Count) { $tlN0 = Tx 'No dated findings since boot.' 10.5 '#8B8FA8'; $tlN0.Margin = [Windows.Thickness]::new(0, 6, 0, 0); [void]$tlStack.Children.Add($tlN0) }
     $tlCard.Child = $tlStack
     [void]$panel.Children.Add($tlCard)
 
