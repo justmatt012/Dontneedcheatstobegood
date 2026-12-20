@@ -1067,7 +1067,10 @@ function Get-PuntosArchivo([string]$ruta, [string]$firma, [bool]$existe) {
     $stem = [IO.Path]::GetFileNameWithoutExtension($ruta)
     if ((Test-NombreAleatorio $stem) -and ((-not $existe) -or $firma -ne 'Valid')) { $pts += 2; $mot += 'nombre aleatorio' }
     $lp = Get-LeafPar $ruta
-    if ((($lp.Leaf -match $reFirmas) -or ($lp.Par -match $reFirmas)) -and $ruta -notmatch 'razer') { $pts += 4; $mot += 'nombre conocido' }
+    if ($ruta -notmatch 'razer') {
+        $nombreMatch = $FIRMAS | Where-Object { $lp.Leaf -match [regex]::Escape($_) -or $lp.Par -match [regex]::Escape($_) } | Select-Object -First 1
+        if ($nombreMatch) { $pts += 4; $mot += "nombre conocido: $nombreMatch" }
+    }
     if ($existe -and $firma -ne 'Valid') {
         $ph = [Nativo]::PackedHint($ruta)
         if ($ph) { $pts += 3; $mot += $ph }
@@ -1348,7 +1351,7 @@ if ($Ses.Count) {
 }
 
 # ---------------------------------------------------------------- 1. EN VIVO
-Seccion 'EN VIVO: overlay, procesos sin firma, ventanas y DLLs en Roblox'
+Seccion 'EN VIVO'
 $vivo = New-Object System.Collections.Generic.List[object]
 
 $ov = @([Nativo]::Overlays())
@@ -1430,7 +1433,7 @@ Show-Items $vivo
 foreach ($h in $vivo) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 2. HERRAMIENTAS (System Informer, Cheat Engine, inyectores...)
-Seccion 'HERRAMIENTAS: System Informer, Cheat Engine, depuradores, inyectores'
+Seccion 'HERRAMIENTAS'
 $herr = New-Object System.Collections.Generic.List[object]
 $visto = @{}
 function Add-Herr($h, $dt, [string]$texto, [int]$base, [string]$ruta) {
@@ -1494,7 +1497,7 @@ Show-Items $herr
 foreach ($h in $herr) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 3. EJECUTADOS (BAM) + YARA
-Seccion "EJECUTADOS en las ultimas ${Horas}h (BAM) + YARA"
+Seccion 'EJECUTADOS (BAM + YARA)'
 $recientes = @($Bam | Where-Object { $_.Dt -ge $Corte } | Sort-Object Dt -Descending)
 $existentes = @($recientes | Where-Object { Test-Path -LiteralPath $_.Ruta } | ForEach-Object { $_.Ruta })
 $estBam = Get-Firmas $existentes
@@ -1568,7 +1571,7 @@ foreach ($e in $ejec) {
     foreach ($kv in $papelera.GetEnumerator()) {
         if ($kv.Value -eq $m -and $IOC_Hashes.ContainsKey($kv.Key)) {
             $e.Base += 10
-            $e.Texto = $e.Texto -replace '\[cerrado\]', '[BORRADO - recuperado de la papelera]'
+            $e.Texto = $e.Texto -replace '\[cerrado\]', '[DELETED]'
             $e.Texto += " | COINCIDE HASH CONOCIDO (papelera): $($IOC_Hashes[$kv.Key])"
         }
     }
@@ -1576,7 +1579,7 @@ foreach ($e in $ejec) {
 # Lo borrado que no aparece en la papelera (Shift+Supr, o papelera vaciada): no se puede confirmar por hash
 foreach ($e in $ejec) {
     if ($e.Texto -match 'ARCHIVO YA NO EXISTE' -and $e.Texto -notmatch 'papelera|COINCIDE HASH') {
-        $e.Texto = $e.Texto -replace '\[cerrado\]', '[BORRADO PERMANENTE - Shift+Supr o papelera vaciada, sin hash]'
+        $e.Texto = $e.Texto -replace '\[cerrado\]', '[DELETED]'
     }
 }
 # Papelera: ejecutores/herramientas conocidos por nombre que borraron (aunque el hash no sea conocido)
@@ -1656,7 +1659,7 @@ if (-not $SinHuellas) {
 }
 
 # ---------------------------------------------------------------- 3c. EJECUCION: UserAssist, MuiCache, LNK recientes, JumpLists
-Seccion 'EJECUCION: UserAssist, MuiCache, LNK recientes y JumpLists'
+Seccion 'EJECUCION'
 $ex3 = New-Object System.Collections.Generic.List[object]
 $fx = New-Object System.Collections.Generic.List[object]
 $guidMap = @{
@@ -1820,7 +1823,7 @@ foreach ($h in $ex3) { if ($h) { $Todos.Add($h) } }
 Nota ("Artefactos fechados antes del ultimo boot: {0} ignorados (no cuentan; -IncluirHistorial los muestra)" -f $script:PreBoot)
 
 # ---------------------------------------------------------------- 4. ARTEFACTOS GENERICOS
-Seccion 'ARTEFACTOS: carpetas de ejecutores, imgui.ini, servidores locales'
+Seccion 'ARTEFACTOS'
 $art = New-Object System.Collections.Generic.List[object]
 
 # Estructura tipica de ejecutores: una carpeta con autoexec + workspace (+ scripts)
@@ -1854,7 +1857,7 @@ Show-Items $art
 foreach ($h in $art) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 4b. ROBLOX CLIENT: FFlags, Modifications y binarios del cliente
-Seccion 'ROBLOX CLIENT: FFlags, Modifications y binarios del cliente'
+Seccion 'ROBLOX CLIENT'
 $rc = New-Object System.Collections.Generic.List[object]
 $rcRoots = New-Object System.Collections.Generic.List[string]
 foreach ($vd in $RobloxVerDirs) {
@@ -1995,7 +1998,7 @@ if (-not $SinMemoria) {
 
 # ---------------------------------------------------------------- 6. USN JOURNAL
 if (-not $SinUsn) {
-    Seccion "USN JOURNAL: ejecutables borrados/movidos (${Horas}h, solo nombre de archivo)"
+    Seccion 'USN JOURNAL'
     $usn = New-Object System.Collections.Generic.List[object]
     $err = $null
     $recs = [Nativo]::Usn('C:', $corteFt, [ref]$err)
@@ -2109,7 +2112,7 @@ if (-not $SinUsn) {
 }
 
 # ---------------------------------------------------------------- 4. USB
-Seccion "USB conectados/desconectados (${Horas}h)"
+Seccion 'USB'
 $usb = New-Object System.Collections.Generic.List[object]
 $G = 'Properties\{83da6326-97a6-4088-9453-a1923f573b29}'
 function Read-FtReg($key, $sub) {
@@ -2149,7 +2152,7 @@ Show-Items $usb
 foreach ($h in $usb) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 5. EVENT VIEWER
-Seccion 'EVENT VIEWER: drivers, Defender, Code Integrity y crashes de Roblox'
+Seccion 'EVENT VIEWER'
 $bootLocal = $BootTime.ToLocalTime()
 $ev = New-Object System.Collections.Generic.List[object]
 function Corta-Msg([string]$m, [int]$n = 140) { $r = ($m -replace '\s+', ' ').Trim(); if ($r.Length -gt $n) { $r = $r.Substring(0, $n) }; $r }
@@ -2250,7 +2253,7 @@ Show-Items $ev 30
 foreach ($h in $ev) { if ($h) { $Todos.Add($h) } }
 
 # ---------------------------------------------------------------- 6. DEFENDER Y ANTI-FORENSE
-Seccion 'DEFENDER Y ENTORNO: exclusiones, amenazas detectadas, Secure Boot/HVCI, Prefetch'
+Seccion 'DEFENDER Y ENTORNO'
 $def = New-Object System.Collections.Generic.List[object]
 
 try {
@@ -2315,7 +2318,7 @@ if ($tl.Count) {
 Seccion 'VEREDICTO' -Detalle
 # Prueba fuerte: claves de ejecutor/aimbot/inyector en memoria, hash conocido o regla YARA de ejecutor/aimbot
 $otrosNombres = ($cadOtros.Keys | ForEach-Object { [regex]::Escape($_) }) -join '|'
-$fuerte = "^\[($otrosNombres|EJECUTOR|AIMBOT|INYECTOR|PATRON DE LOADER BORRADO)|COINCIDE HASH CONOCIDO|YARA.*(Executor_Lua|Aimbot_ESP)"
+$fuerte = "^\[($otrosNombres|EJECUTOR|AIMBOT|INYECTOR|PATRON DE LOADER BORRADO)|COINCIDE HASH CONOCIDO|YARA.*(Executor_Lua|Aimbot_ESP)|nombre conocido:\s*($otrosNombres)"
 $flags = @($Todos | Where-Object { $_.Score -ge 6 } | Sort-Object Score -Descending)
 # Solo se excluyen del fuerte las entradas 'archivo reciente' SIN coincidencia de hash (serian solo nombre sospechoso);
 # si el archivo esta solo en disco pero el hash coincide con un IOC conocido, igual cuenta como cheat encontrado.
@@ -2346,8 +2349,9 @@ $filas = @(foreach ($g in ($pruebas | Group-Object { if ($_.Ruta) { $_.Ruta } el
     elseif ($t -match 'EJECUTOR|Executor_Lua') { $tp += 'EJECUTOR' }
     foreach ($k in $cadOtros.Keys) {
         if ($t -match ('(\[| \+ )' + [regex]::Escape($k) + '( \+ |\])')) { $tp += $k; continue }
-        # Hash confirmado con una descripcion que menciona el nombre del ejecutor (ej: 'COINCIDE HASH CONOCIDO: Potassium.exe')
-        if ($t -match 'COINCIDE HASH CONOCIDO.*' -and $t -match [regex]::Escape(($k -replace ' ', ''))) { $tp += $k }
+        # Hash confirmado, o nombre conocido detectado por BAM/MuiCache/UserAssist/etc.: cualquier fuente que mencione el nombre del ejecutor cuenta
+        $kPlano = [regex]::Escape(($k -replace ' ', ''))
+        if (($t -match 'COINCIDE HASH CONOCIDO.*' -or $t -match 'nombre conocido:') -and $t -match $kPlano) { $tp += $k }
     }
     if ($t -match 'PATRON DE LOADER') { $tp += 'LOADER BORRADO' }
     if (-not $tp) { $tp += 'LOADER (muestra conocida)' }
@@ -2502,13 +2506,13 @@ try {
     $win = [Windows.Markup.XamlReader]::Parse(@'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Cheat Fucker" Width="980" Height="780" MinWidth="720" MinHeight="520"
+        Title="Cheat Fucker" Width="980" Height="780" MinWidth="720" MinHeight="520" WindowState="Maximized"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Foreground="White">
   <Window.Background>
-    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-      <GradientStop Color="#1B1030" Offset="0"/>
-      <GradientStop Color="#0B0C12" Offset="0.55"/>
-      <GradientStop Color="#08121C" Offset="1"/>
+    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+      <GradientStop Color="#120A1A" Offset="0"/>
+      <GradientStop Color="#07070A" Offset="0.35"/>
+      <GradientStop Color="#030304" Offset="1"/>
     </LinearGradientBrush>
   </Window.Background>
   <Window.Resources>
@@ -2628,97 +2632,9 @@ try {
     }
     [void]$panel.Children.Add($gridE)
 
-    # ---- timeline: boot -> ahora, con las sesiones de Roblox sombreadas y los hallazgos como puntos
-    $tl0 = $boot; $tl1 = $Ahora
-    if (($tl1 - $tl0).TotalSeconds -lt 60) { $tl1 = $tl0.AddSeconds(60) }
-    $tlTicks = @{}
-    $tlTicks[$tl0.Ticks] = $tl0; $tlTicks[$tl1.Ticks] = $tl1
-    $tlSes = New-Object System.Collections.Generic.List[object]
-    foreach ($ss in $Ses) {
-        $sa = $ss.Ini; $sb2 = $ss.Fin
-        if ($sa -lt $tl0) { $sa = $tl0 }
-        if ($sb2 -gt $tl1) { $sb2 = $tl1 }
-        if ($sb2 -gt $sa) { $tlSes.Add([pscustomobject]@{ A = $sa; B = $sb2 }); $tlTicks[$sa.Ticks] = $sa; $tlTicks[$sb2.Ticks] = $sb2 }
-    }
-    $tlEv = @($Todos | Where-Object { $_.Dt -and $_.Base -gt 0 -and $_.Score -ge 3 -and $_.Dt -ge $tl0 -and $_.Dt -le $tl1 } | Sort-Object Score -Descending | Select-Object -First 60)
-    foreach ($ee in $tlEv) { $tlTicks[$ee.Dt.Ticks] = $ee.Dt }
-    $tlCortes = @($tlTicks.Values | Sort-Object)
-    $tlIdx = @{}
-    for ($ci = 0; $ci -lt $tlCortes.Count; $ci++) { $tlIdx[$tlCortes[$ci].Ticks] = $ci }
-    $tlN = $tlCortes.Count - 1
-
-    $tlCard = New-Object Windows.Controls.Border
-    $tlCard.Background = (Br '#161826'); $tlCard.CornerRadius = [Windows.CornerRadius]::new(12)
-    $tlCard.Padding = [Windows.Thickness]::new(16, 12, 16, 12); $tlCard.Margin = [Windows.Thickness]::new(4, 12, 4, 0)
-    $tlStack = New-Object Windows.Controls.StackPanel
-    $tlHead = New-Object Windows.Controls.StackPanel; $tlHead.Orientation = 'Horizontal'
-    $tlT = Tx 'TIMELINE since boot' 11 '#8B8FA8' $true; $tlT.Margin = [Windows.Thickness]::new(0, 0, 18, 0)
-    [void]$tlHead.Children.Add($tlT)
-    $bloque = [string][char]0x2588; $punto = [string][char]0x25CF
-    foreach ($lg in @(@(($bloque + ' Roblox Instance'), '#4DE3FF'), @(($punto + ' ALTO'), '#FF4D5E'), @(($punto + ' MEDIO'), '#FF9F4D'), @(($punto + ' bajo'), '#FFD84D'))) {
-        $lt = Tx $lg[0] 10.5 $lg[1]; $lt.Margin = [Windows.Thickness]::new(0, 0, 14, 0)
-        [void]$tlHead.Children.Add($lt)
-    }
-    [void]$tlStack.Children.Add($tlHead)
-
-    $tlGrid = New-Object Windows.Controls.Grid
-    $tlGrid.Margin = [Windows.Thickness]::new(0, 10, 0, 0)
-    for ($ci = 0; $ci -lt $tlN; $ci++) {
-        $cdef = New-Object Windows.Controls.ColumnDefinition
-        $cdef.Width = [Windows.GridLength]::new([Math]::Max(1.0, ($tlCortes[$ci + 1] - $tlCortes[$ci]).TotalSeconds), [Windows.GridUnitType]::Star)
-        $tlGrid.ColumnDefinitions.Add($cdef)
-    }
-    foreach ($hRow in @(22, 26, 16)) {
-        $rdef = New-Object Windows.Controls.RowDefinition
-        $rdef.Height = [Windows.GridLength]::new($hRow)
-        $tlGrid.RowDefinitions.Add($rdef)
-    }
-    # linea base
-    $tlLine = New-Object Windows.Controls.Border
-    $tlLine.Background = (Br '#2A2D45'); $tlLine.Height = 2; $tlLine.VerticalAlignment = 'Center'
-    [Windows.Controls.Grid]::SetRow($tlLine, 1); [Windows.Controls.Grid]::SetColumn($tlLine, 0); [Windows.Controls.Grid]::SetColumnSpan($tlLine, $tlN)
-    [void]$tlGrid.Children.Add($tlLine)
-    # sesiones de Roblox
-    foreach ($sx in $tlSes) {
-        $c0 = $tlIdx[$sx.A.Ticks]; $c1 = $tlIdx[$sx.B.Ticks]
-        $band = New-Object Windows.Controls.Border
-        $band.Background = (Br '#173B4A'); $band.BorderBrush = (Br '#4DE3FF'); $band.BorderThickness = [Windows.Thickness]::new(1)
-        $band.CornerRadius = [Windows.CornerRadius]::new(5)
-        $minS = [int]($sx.B - $sx.A).TotalMinutes
-        $lbS = Tx ("Roblox {0}-{1}  ({2})" -f $sx.A.ToLocalTime().ToString('HH:mm'), $sx.B.ToLocalTime().ToString('HH:mm'), (Fmt-Dur $minS)) 10 '#BFEFFF'
-        $lbS.TextTrimming = 'CharacterEllipsis'; $lbS.TextWrapping = 'NoWrap'; $lbS.VerticalAlignment = 'Center'; $lbS.Margin = [Windows.Thickness]::new(6, 0, 4, 0)
-        $band.Child = $lbS
-        [Windows.Controls.Grid]::SetRow($band, 0); [Windows.Controls.Grid]::SetColumn($band, $c0); [Windows.Controls.Grid]::SetColumnSpan($band, [Math]::Max(1, $c1 - $c0))
-        [void]$tlGrid.Children.Add($band)
-    }
-    # hallazgos
-    foreach ($ee in $tlEv) {
-        $ci = $tlIdx[$ee.Dt.Ticks]
-        $mk = New-Object Windows.Shapes.Ellipse
-        $mk.Width = 11; $mk.Height = 11
-        $colM = if ($ee.Score -ge 9) { '#FF4D5E' } elseif ($ee.Score -ge 6) { '#FF9F4D' } else { '#FFD84D' }
-        $mk.Fill = (Br $colM); $mk.Stroke = (Br '#0D0F1A'); $mk.StrokeThickness = 1.5
-        $txM = $ee.Texto; if ($txM.Length -gt 170) { $txM = $txM.Substring(0, 170) + '...' }
-        $mk.ToolTip = ("{0}  [{1} {2}]`n{3}{4}" -f (Fmt $ee.Dt), (Get-Nivel $ee.Score), $ee.Score, $txM, $(if ($ee.Rel) { "`n" + $ee.Rel } else { '' }))
-        $mk.VerticalAlignment = 'Center'
-        if ($ci -ge $tlN) { $ci = $tlN - 1; $mk.HorizontalAlignment = 'Right'; $mk.Margin = [Windows.Thickness]::new(0, 0, -5.5, 0) }
-        else { $mk.HorizontalAlignment = 'Left'; $mk.Margin = [Windows.Thickness]::new(-5.5, 0, 0, 0) }
-        [Windows.Controls.Grid]::SetRow($mk, 1); [Windows.Controls.Grid]::SetColumn($mk, $ci)
-        [Windows.Controls.Panel]::SetZIndex($mk, 5)
-        [void]$tlGrid.Children.Add($mk)
-    }
-    # ejes
-    $axL = Tx ('BOOT  ' + $tl0.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axL.HorizontalAlignment = 'Left'
-    $axR = Tx ('NOW  ' + $Ahora.ToLocalTime().ToString('HH:mm')) 10 '#8B8FA8'; $axR.HorizontalAlignment = 'Right'
-    foreach ($ax in @($axL, $axR)) { [Windows.Controls.Grid]::SetRow($ax, 2); [Windows.Controls.Grid]::SetColumn($ax, 0); [Windows.Controls.Grid]::SetColumnSpan($ax, $tlN); [void]$tlGrid.Children.Add($ax) }
-    [void]$tlStack.Children.Add($tlGrid)
-    if (-not $tlEv.Count) { $tlN0 = Tx 'No dated findings since boot.' 10.5 '#8B8FA8'; $tlN0.Margin = [Windows.Thickness]::new(0, 6, 0, 0); [void]$tlStack.Children.Add($tlN0) }
-    $tlCard.Child = $tlStack
-    [void]$panel.Children.Add($tlCard)
-
     # evidencia
     if ($filas.Count) {
-        [void]$panel.Children.Add((Titulo-UI 'EVIDENCIA DE CHEAT' ([Char]::ConvertFromUtf32(0x1F480))))
+        [void]$panel.Children.Add((Titulo-UI 'CHEAT EXECUTION' ([Char]::ConvertFromUtf32(0x1F480))))
         foreach ($f in ($filas | Sort-Object @{ Expression = 'Ok'; Descending = $true })) {
             $chipEstado = if ($f.Ok) { @('ROBLOX INSTANCE', '#FFFFFF', '#E0364A') } elseif ($f.SoloDescargado) { @('SOLO EN DISCO', '#FFFFFF', '#8A6D1F') } else { @('ROBLOX OUTSTANCE', '#C9CCDD', '#2A2D45') }
             $chips = @(@($f.Tipo, '#FFFFFF', '#B02A3E'), $chipEstado)
@@ -2767,7 +2683,14 @@ try {
     # detalle completo por seccion (reemplaza al reporte .txt): tocas una seccion y se abre
     [void]$panel.Children.Add((Titulo-UI 'DETALLE COMPLETO POR SECCION  (toca una seccion para abrirla)' ([Char]::ConvertFromUtf32(0x1F4CB))))
     $pt = [string][char]0xB7
+    $sevMap = @{}
     foreach ($sec in $script:SecOrden) {
+        $itemsSec = @($Todos | Where-Object { $_.Sec -eq $sec })
+        $sevMap[$sec] = @{ Alto = @($itemsSec | Where-Object { $_.Score -ge 9 }).Count; Medio = @($itemsSec | Where-Object { $_.Score -ge 6 -and $_.Score -lt 9 }).Count }
+    }
+    # mas grave arriba: secciones con hallazgos ALTO primero, luego MEDIO, en vez del orden fijo de ejecucion
+    $secOrdenadas = $script:SecOrden | Sort-Object -Property @{Expression = { $sevMap[$_].Alto } ; Descending = $true }, @{Expression = { $sevMap[$_].Medio } ; Descending = $true }
+    foreach ($sec in $secOrdenadas) {
         $items = @($Todos | Where-Object { $_.Sec -eq $sec } | Sort-Object Score -Descending)
         $notas = @($script:Notas | Where-Object { $_.Sec -eq $sec })
         $nAlto = @($items | Where-Object { $_.Score -ge 9 }).Count
