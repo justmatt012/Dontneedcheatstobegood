@@ -730,7 +730,7 @@ $cadOtros = @{
     'SWIFT'      = [string[]]@('swift_tauri_lib::', '<title>Swift</title>')
     'SEAWEED'    = [string[]]@('seaweed_tauri_lib::', '<title>Seaweed</title>')
     'CELERY'     = [string[]]@('celery_tauri_lib::', '<title>Celery</title>')
-    'REAL EXECUTOR' = [string[]]@('Real Executor', 'realexecutor', 'discord.gg/realexecutor')
+    'REAL EXECUTOR' = [string[]]@('Real Executor', 'discord.gg/realexecutor')
     'DELTA'      = [string[]]@('Delta Executor', 'delta_executor', 'getdelta', 'deltaexploits')
     'CRYPTO'     = [string[]]@('CryptoExecutor', 'crypto_executor')
     'FLUXUS'     = [string[]]@('fluxus_executor', 'Fluxus | ', 'getfluxus')
@@ -1039,7 +1039,7 @@ function Get-SrumRutas {
                 foreach ($kv in $dev.GetEnumerator()) {
                     if ($p.StartsWith($kv.Key + '\', [StringComparison]::OrdinalIgnoreCase)) { $ruta = $kv.Value + $p.Substring($kv.Key.Length); break }
                 }
-                if ($ruta -match '^[A-Za-z]:\\' -and $ruta -match '\.exe$' -and -not $vistos[$ruta.ToLower()]) { $vistos[$ruta.ToLower()] = $true; $res.Add($ruta) }
+                if ($ruta -match '^([A-Za-z]:\\|\\Device\\HarddiskVolume)' -and $ruta -match '\.exe$' -and -not $vistos[$ruta.ToLower()]) { $vistos[$ruta.ToLower()] = $true; $res.Add($ruta) }
             }
         } else { Nota 'SRUM: no pude copiar SRUDB.dat (VSS no disponible)' }
     }
@@ -1068,7 +1068,7 @@ function Get-PuntosArchivo([string]$ruta, [string]$firma, [bool]$existe) {
     if ((Test-NombreAleatorio $stem) -and ((-not $existe) -or $firma -ne 'Valid')) { $pts += 2; $mot += 'nombre aleatorio' }
     $lp = Get-LeafPar $ruta
     if ($ruta -notmatch 'razer') {
-        $nombreMatch = $FIRMAS | Where-Object { $lp.Leaf -match [regex]::Escape($_) -or $lp.Par -match [regex]::Escape($_) } | Select-Object -First 1
+        $nombreMatch = $FIRMAS | Where-Object { -not ($existe -and $firma -eq 'Valid' -and $_ -in 'executor', 'injector', 'xeno') } | Where-Object { $lp.Leaf -match [regex]::Escape($_) -or $lp.Par -match [regex]::Escape($_) } | Select-Object -First 1
         if ($nombreMatch) { $pts += 4; $mot += "nombre conocido: $nombreMatch" }
     }
     if ($existe -and $firma -ne 'Valid') {
@@ -1076,7 +1076,7 @@ function Get-PuntosArchivo([string]$ruta, [string]$firma, [bool]$existe) {
         if ($ph) { $pts += 3; $mot += $ph }
         try {
             $len = [long](Get-Item -LiteralPath $ruta -Force).Length
-            if ($IOC_Sizes.ContainsKey($len)) {
+            if ($len -lt 100MB) {
                 $hh = (Get-FileHash -LiteralPath $ruta -Algorithm SHA256).Hash.ToLower()
                 if ($IOC_Hashes.ContainsKey($hh)) { $pts += 10; $mot += "COINCIDE HASH CONOCIDO: $($IOC_Hashes[$hh])" }
             }
@@ -1531,12 +1531,8 @@ foreach ($x in $extra) {
 # YARA (opcional)
 $yara = $null
 if ($YaraExe -and (Test-Path $YaraExe)) { $yara = $YaraExe }
-else {
-    foreach ($n in 'yara64.exe', 'yara.exe') { $c = Get-Command $n; if ($c) { $yara = $c.Source; break } }
-    if (-not $yara -and (Test-Path (Join-Path $Base 'yara64.exe'))) { $yara = Join-Path $Base 'yara64.exe' }
-}
 if ($yara) {
-    $rf = Join-Path $env:TEMP 'scan_rules.yar'
+    $rf = Join-Path $env:TEMP ('cf_rules_{0}.yar' -f [guid]::NewGuid().ToString('N'))
     $txt = $REGLAS_YARA
     if (Test-Path $Reglas) { Get-ChildItem -Path "$Reglas\*" -Include *.yar, *.yara -File | Where-Object { $_.Name -ne 'executores_apeo.yar' } | ForEach-Object { $txt += "`n" + (Get-Content -Raw $_.FullName) } }
     Set-Content -Path $rf -Value $txt -Encoding ASCII
@@ -1557,6 +1553,7 @@ if ($yara) {
         $reglasHit = @($o | ForEach-Object { ($_ -split ' ', 2)[0] } | Where-Object { $_ })
         if ($reglasHit.Count) { $ejec.Add((New-Hallazgo $c.Ini "YARA EN MEMORIA PID $($c.Pid) ($($c.Exe)) -> $($reglasHit -join ', ')" 7 $c.Exe.ToLower())) }
     }
+    Remove-Item -LiteralPath $rf -Force
 } else {
     Nota '(YARA omitido: descarga yara64.exe de https://github.com/VirusTotal/yara/releases y usa -YaraExe ruta)'
 }
@@ -1972,7 +1969,7 @@ if (-not $SinMemoria) {
         if ($nInj -ge 2) { $que += 'INYECTOR' }
         $nombrado = $false
         foreach ($kv in $cadOtros.GetEnumerator()) {
-            if (@($hit | Where-Object { $kv.Value -ccontains $_ }).Count -gt 0) { $que += $kv.Key; $nombrado = $true }
+            if (@($hit | Where-Object { $kv.Value -ccontains $_ }).Count -ge 2) { $que += $kv.Key; $nombrado = $true }
         }
         if (-not $nombrado) { $que = @($que | ForEach-Object { if ($_ -eq 'EJECUTOR') { 'EJECUTOR SIN IDENTIFICAR' } else { $_ } }) }
         if (-not $que -and ($nLua + $nAim + $nInj) -lt 2) { continue }
@@ -2147,6 +2144,73 @@ if (Test-Path $setup) {
         }
     }
 }
+# --- USB conectados ahora, historial completo y ejecuciones desde unidades externas
+$letrasUsb = @()
+try {
+    $letrasUsb += @(Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' } |
+        Get-CimAssociatedInstance -ResultClassName Win32_DiskPartition |
+        Get-CimAssociatedInstance -ResultClassName Win32_LogicalDisk | ForEach-Object { $_.DeviceID })
+} catch { }
+$discos = @(Get-CimInstance Win32_LogicalDisk)
+$letrasUsb += @($discos | Where-Object { $_.DriveType -eq 2 } | ForEach-Object { $_.DeviceID })
+$letrasUsb = @($letrasUsb | Where-Object { $_ } | Select-Object -Unique)
+# Discos internos y de red; todo lo demas se trata como externo o ya desconectado
+$fijas = @($discos | Where-Object { $_.DriveType -in 3, 4 -and $letrasUsb -notcontains $_.DeviceID } | ForEach-Object { $_.DeviceID })
+if (-not $fijas.Count) { $fijas = @($env:SystemDrive) }
+function Es-Externa([string]$p) {
+    if ($p -match '^\\Device\\HarddiskVolume') { return $true }
+    ($p -match '^([A-Za-z]:)\\') -and ($fijas -notcontains $Matches[1])
+}
+
+$ahoraUsb = @(Get-CimInstance Win32_DiskDrive | Where-Object { $_.InterfaceType -eq 'USB' })
+Nota ("USB de almacenamiento conectados AHORA: {0} | letras: {1}" -f $ahoraUsb.Count, $(if ($letrasUsb.Count) { $letrasUsb -join ', ' } else { 'ninguna' }))
+foreach ($d in $ahoraUsb) { Nota "   [AHORA] $($d.Model)" }
+
+Nota 'Historial de USB registrados en Windows (incluye anteriores al ultimo boot):'
+if ($raiz) {
+    foreach ($cls in $raiz.GetSubKeyNames()) {
+        $ck = $raiz.OpenSubKey($cls)
+        foreach ($inst in $ck.GetSubKeyNames()) {
+            $ik = $ck.OpenSubKey($inst)
+            $nombre = $ik.GetValue('FriendlyName'); if (-not $nombre) { $nombre = $cls }
+            $primera = Read-FtReg $ik "$G\0064"; $llegada = Read-FtReg $ik "$G\0066"; $salida = Read-FtReg $ik "$G\0067"
+            Nota ("   {0} | primera vez: {1} | ultima conexion: {2} | ultima desconexion: {3}" -f $nombre, (Fmt $primera), (Fmt $llegada), (Fmt $salida))
+        }
+    }
+}
+
+$extArt = New-Object System.Collections.Generic.List[object]
+foreach ($c in $Corriendo.Values) { $extArt.Add([pscustomobject]@{ Ruta = $c.Exe; Dt = $c.Ini; Fuente = 'proceso abierto'; Base = 5 }) }
+foreach ($b in $Bam) { $extArt.Add([pscustomobject]@{ Ruta = $b.Ruta; Dt = $b.Dt; Fuente = 'BAM'; Base = 3 }) }
+foreach ($x in $fx) { $extArt.Add([pscustomobject]@{ Ruta = $x.Ruta; Dt = $x.Dt; Fuente = $x.Fuente; Base = 3 }) }
+foreach ($x in $fuentes) { $extArt.Add([pscustomobject]@{ Ruta = $x.Ruta; Dt = $x.Dt; Fuente = $x.Fuente; Base = 3 }) }
+# Archivos presentes en los USB conectados (hasta 4 niveles, 300 por unidad)
+foreach ($l in $letrasUsb) {
+    foreach ($a in @(Get-ChildItem -LiteralPath "$l\" -Recurse -Depth 4 -File | Where-Object { $_.Extension -in '.exe', '.dll', '.sys', '.lua', '.luau' } | Select-Object -First 300)) {
+        $extArt.Add([pscustomobject]@{ Ruta = $a.FullName; Dt = $null; Fuente = 'archivo en USB'; Base = 0 })
+    }
+}
+foreach ($g in @($extArt | Where-Object { $_.Ruta -and (Es-Externa $_.Ruta) } | Group-Object { $_.Ruta.ToLower() })) {
+    $ruta = $g.Group[0].Ruta
+    $dts = @($g.Group | Where-Object { $_.Dt } | ForEach-Object { $_.Dt } | Sort-Object)
+    if (-not $IncluirHistorial -and $dts.Count) {
+        $dts = @($dts | Where-Object { $_ -ge $Corte })
+        if (-not $dts.Count) { continue }
+    }
+    $base = ($g.Group | Measure-Object Base -Maximum).Maximum
+    $extra = ''
+    if (Test-Path -LiteralPath $ruta) {
+        $firma = (Get-Firmas @($ruta))[$ruta.ToLower()]; if (-not $firma) { $firma = '?' }
+        $r = Get-PuntosArchivo $ruta $firma $true
+        $base += $r.Pts
+        if ($r.Motivos) { $extra = " -> $($r.Motivos)" }
+    } else { $extra = ' -> ya no esta disponible (USB retirado o archivo borrado)' }
+    if ($base -le 0) { continue }
+    # la hora que cae mas cerca de una sesion de Roblox
+    $dtU = $dts | Sort-Object { (Get-Rel $_).P } | Select-Object -Last 1
+    $fu = (@($g.Group | ForEach-Object { $_.Fuente } | Select-Object -Unique)) -join ' + '
+    $usb.Add((New-Hallazgo $dtU "[UNIDAD EXTERNA, revisar] [$fu] $ruta$extra" $base $ruta.ToLower()))
+}
 $usb = Set-Score $usb
 Show-Items $usb
 foreach ($h in $usb) { if ($h) { $Todos.Add($h) } }
@@ -2248,6 +2312,92 @@ foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 
     if ($b -ge 7) { $h.Tag = 'ALERTA' }
     $ev.Add($h)
 }
+# --- Comandos ejecutados y control remoto
+$reCmd = "inject|executor|kdmapper|rundll32|regsvr32|wmic.+process|Win32_Process|\b(irm|iex)\b|Invoke-(Expression|WebRequest|RestMethod)|$reFirmas"
+$reEjec = '\.(exe|dll|bat|cmd|ps1|vbs)\b'
+
+# Historial de PowerShell (no guarda hora por linea). Solo se muestran lineas relevantes, no todo el historial
+foreach ($u in @(Get-ChildItem "$env:SystemDrive\Users" -Directory)) {
+    $hist = Join-Path $u.FullName 'AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
+    if (-not (Test-Path -LiteralPath $hist)) { continue }
+    $mod = (Get-Item -LiteralPath $hist -Force).LastWriteTimeUtc
+    # historial completo (ultimas 500 lineas) en el detalle; se ocultan lineas que parecen tener contrasenas o claves
+    $todo = @(Get-Content -LiteralPath $hist -Tail 500)
+    Nota "--- Historial PowerShell de $($u.Name): $($todo.Count) linea(s) ---"
+    foreach ($l in $todo) {
+        if ($l -match 'passw|contrase|token|secret|api[_-]?key|SecureString') { Nota '   [linea oculta: posible contrasena o clave]' } else { Nota "   $l" }
+    }
+    foreach ($l in @(Get-Content -LiteralPath $hist -Tail 500 | Where-Object { $_ -match $reCmd -or $_ -match $reEjec } | Select-Object -Last 25)) {
+        $b = if ($l -match $reCmd) { 4 } else { 1 }
+        $ev.Add((New-Hallazgo $null "[HISTORIAL PowerShell de $($u.Name), sin hora; archivo modificado $(Fmt $mod)] $(Corta-Msg $l 220)" $b $null))
+    }
+}
+# Win+R
+$mru = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'
+foreach ($pr in @($mru.PSObject.Properties | Where-Object { $_.Name -match '^[a-z]$' })) { Nota "Win+R (sin hora): $(Corta-Msg ([string]$pr.Value -replace '\\1$', '') 200)" }
+
+# 4688: procesos creados (solo existe si la auditoria ya estaba activada)
+$p4688 = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $bootLocal } -MaxEvents 5000)
+Nota ("Eventos 4688 leidos: {0} (0 = auditoria de procesos desactivada o registro borrado)" -f $p4688.Count)
+$n4688 = 0
+foreach ($x in $p4688) {
+    if ($x.Properties.Count -lt 9 -or $n4688 -ge 40) { continue }
+    $exe = [string]$x.Properties[5].Value; $linea = [string]$x.Properties[8].Value
+    $padre = if ($x.Properties.Count -gt 13) { [string]$x.Properties[13].Value } else { '?' }
+    $dt = $x.TimeCreated.ToUniversalTime()
+    $raro = "$exe $linea" -match $reCmd
+    $enJuego = (Get-Rel $dt).P -gt 0 -and ((En-Usuario $exe) -or (Es-Externa $exe)) -and -not (Es-Roblox $exe)
+    if (-not ($raro -or $enJuego)) { continue }
+    $n4688++
+    $ev.Add((New-Hallazgo $dt "[PROCESO 4688] $exe | comando: $(Corta-Msg $linea 200) | padre: $padre" $(if ($raro) { 4 } else { 2 }) $null))
+}
+# 4104: bloques de PowerShell registrados (se excluye este escaneo)
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-PowerShell/Operational'; Id = 4104; StartTime = $bootLocal } -MaxEvents 2000 |
+        Where-Object { $_.ProcessId -ne $PID -and $_.Properties.Count -gt 2 -and [string]$_.Properties[2].Value -match $reCmd } | Select-Object -First 20)) {
+    $ev.Add((New-Hallazgo $x.TimeCreated.ToUniversalTime() "[PowerShell 4104] $(Corta-Msg ([string]$x.Properties[2].Value) 220)" 3 $null))
+}
+
+# Control remoto (celular u otra PC): programas abiertos ahora y sesiones de Escritorio remoto
+$reRemoto = '^(anydesk|teamviewer|rustdesk|parsecd|sshd|winvnc|vncserver|tvnserver|remoting_host|remoteserverwin|sunshine|splashtop.*|srserver)\.exe$'
+foreach ($c in @($cim | Where-Object { $_.Name -match $reRemoto })) {
+    $ev.Add((New-Hallazgo $c.CreationDate.ToUniversalTime() "[CONTROL REMOTO abierto] $($c.Name) (PID $($c.ProcessId))" 2 $null))
+}
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; Id = 21, 25; StartTime = $bootLocal })) {
+    $msg = [string]$x.Message
+    if ($msg -match ':\s*(LOCAL|LOCALE)\b') { continue }
+    $ev.Add((New-Hallazgo $x.TimeCreated.ToUniversalTime() "[ESCRITORIO REMOTO] $(Corta-Msg $msg 200)" 2 $null))
+}
+# --- SSH, historial de conexiones de AnyDesk / TeamViewer y Sysmon
+$ssh = Get-Service sshd
+Nota ("Servidor SSH: {0}" -f $(if ($ssh) { "instalado ($($ssh.Status))" } else { 'no encontrado' }))
+foreach ($x in @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $bootLocal } | Where-Object { $_.Message -match 'Accepted' } | Select-Object -First 30)) {
+    $dt = $x.TimeCreated.ToUniversalTime()
+    $h = New-Hallazgo $dt "[SSH conexion aceptada] $(Corta-Msg ([string]$x.Message) 200)" 4 $null
+    if ((Get-Rel $dt).P -gt 0) { $h.Tag = 'ALERTA' }
+    $ev.Add($h)
+}
+# Estos archivos incluyen conexiones anteriores al ultimo boot: se muestran como contexto, con su texto original
+$trazas = @("$env:ProgramData\AnyDesk\connection_trace.txt", "$env:ProgramFiles\TeamViewer\Connections_incoming.txt", "${env:ProgramFiles(x86)}\TeamViewer\Connections_incoming.txt")
+$trazas += @(Get-ChildItem "$env:SystemDrive\Users" -Directory | ForEach-Object { Join-Path $_.FullName 'AppData\Roaming\AnyDesk\connection_trace.txt' })
+foreach ($t in $trazas) {
+    if (-not (Test-Path -LiteralPath $t)) { continue }
+    Nota "--- Conexiones registradas (puede incluir fechas anteriores; revisar zona horaria): $t ---"
+    foreach ($l in @(Get-Content -LiteralPath $t -Tail 30 | Where-Object { $_.Trim() })) { Nota "   $($l.Trim())" }
+}
+# Sysmon (solo si ya estaba instalado)
+$sys = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Sysmon/Operational'; Id = 1; StartTime = $bootLocal } -MaxEvents 5000)
+Nota ("Eventos Sysmon de procesos leidos: {0}" -f $sys.Count)
+$nSys = 0
+foreach ($x in $sys) {
+    if ($x.Properties.Count -le 20 -or $nSys -ge 40) { continue }
+    $exe = [string]$x.Properties[4].Value; $linea = [string]$x.Properties[10].Value; $padre = [string]$x.Properties[20].Value
+    $dt = $x.TimeCreated.ToUniversalTime()
+    $raro = "$exe $linea" -match $reCmd
+    $enJuego = (Get-Rel $dt).P -gt 0 -and ((En-Usuario $exe) -or (Es-Externa $exe) -or $padre -match 'sshd|anydesk|teamviewer|rustdesk|wmiprvse') -and -not (Es-Roblox $exe)
+    if (-not ($raro -or $enJuego)) { continue }
+    $nSys++
+    $ev.Add((New-Hallazgo $dt "[PROCESO Sysmon] $exe | comando: $(Corta-Msg $linea 200) | padre: $padre" $(if ($raro) { 4 } else { 2 }) $null))
+}
 $ev = Set-Score $ev
 Show-Items $ev 30
 foreach ($h in $ev) { if ($h) { $Todos.Add($h) } }
@@ -2269,7 +2419,7 @@ try {
 } catch { Nota 'No pude leer las exclusiones de Defender (Get-MpPreference).' }
 
 try {
-    foreach ($td in @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $Corte })) {
+    foreach ($td in @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime.ToUniversalTime() -ge $Corte })) {
         $def.Add((New-Hallazgo $td.InitialDetectionTime.ToUniversalTime() "Defender detecto una amenaza: $($td.ThreatID) en PID $($td.ProcessID) (accion tomada segun Defender: revisar historial completo)" 6 $null))
     }
 } catch { Nota 'No pude leer el historial de amenazas de Defender (Get-MpThreatDetection).' }
@@ -2388,7 +2538,7 @@ $herrOk = @($filasH | Where-Object { $_.Ok })
 $alertas = @($Todos | Where-Object { $_.Tag -eq 'ALERTA' } | Sort-Object Score -Descending)
 $sospechas = @($flags | Where-Object { $_.Tag -ne 'HERR' -and $_.Tag -ne 'ALERTA' -and ($pruebas -notcontains $_) })
 
-if ($confirmadas.Count) { $titulo = 'THIS USER IS CHEATING LMAO'; $color = '#FF4D5E'; $sub = 'Ejecucion de cheat dentro de una sesion de Roblox (Instance)' }
+if ($confirmadas.Count) { $titulo = 'Indicios fuertes de cheat: revisar'; $color = '#FF4D5E'; $sub = 'Ejecucion de cheat dentro de una sesion de Roblox (Instance)' }
 elseif (@($fuera | Where-Object { -not $_.SoloDescargado }).Count) { $titulo = 'Cheats Outstance'; $color = '#FFC44D'; $sub = 'Rastros de cheat desde el ultimo boot, pero ninguno cae dentro de una sesion de Roblox' }
 elseif ($fuera.Count) { $titulo = 'Cheats en disco'; $color = '#FFC44D'; $sub = 'Archivos de cheat presentes; sin BAM/Prefetch/proceso que pruebe ejecucion' }
 elseif ($herrOk.Count) { $titulo = 'Herramientas sospechosas'; $color = '#FF9F4D'; $sub = 'Herramienta de memoria/inyeccion activa durante una sesion de Roblox' }
